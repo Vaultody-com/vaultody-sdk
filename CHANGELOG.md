@@ -6,6 +6,12 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Unreleased
 
+- Python: `vaultody-sdk` needs `httpx` below 1.0 (`httpx>=0.27,<1`), and the `requests` extra of `vaultody-verify`
+  `requests` below 3. `pip install --pre vaultody-sdk`, as the `0.9.0-rc.1` instructions said, also took an httpx 1.0
+  development release, and `import vaultody_sdk` failed (`module 'httpx' has no attribute 'ConnectError'`). The
+  instructions now name the version instead, `pip install "vaultody-sdk>=0.9.0rc1"`, which allows a pre-release of
+  the SDK only; `0.9.0-rc.1` installs and imports that way too. CI installs the wheels both ways and imports them.
+
 ## 0.9.0-rc.1
 
 The first release candidate. It embeds the production response-signing root (`0194e94f295844b04dbdfb885338fb4242095e55479a01a03caafee3e36cdd76`).

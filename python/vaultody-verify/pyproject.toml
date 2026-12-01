@@ -13,7 +13,11 @@ requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 # 3.1 is the first release where every call used here works without a backend argument; Ed25519 and
-# DER-encoded ECDSA P-256 verification are older than that.
+# DER-encoded ECDSA P-256 verification are older than that. No upper bound: cryptography takes a new major
+# version for every feature release, several a year, and removes only what it has deprecated first, which
+# none of the calls used here is; a cap would keep its security fixes from clients and clash with other
+# packages that need a newer one. It has put no pre-release on PyPI so far (CI job python-package installs
+# with --pre to catch one that breaks the import).
 dependencies = ["cryptography>=3.1"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -22,7 +26,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-requests = ["requests>=2.20"]
+# Below 3: verify_requests_response reads attributes of requests' own Response and PreparedRequest
+# (request.path_url, request.body), which a new major may change.
+requests = ["requests>=2.20,<3"]
 
 [tool.setuptools]
 packages = ["vaultody_verify", "vaultody_verify.address", "vaultody_verify.address.crypto"]

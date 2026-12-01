@@ -9,10 +9,11 @@ against the vault xpub), the pieces every client is built from (typed errors, re
 request target, network error classification, the vault xpub pin model), the shared vectors that pin them,
 and the check that every documented API operation has a method. The clients (`Vaultody` in Node.js and PHP,
 `Vaultody` and `AsyncVaultody` in Python) sign, verify, pin vault xpubs, check addresses, retry and page.
-The first release candidate is `0.9.0-rc.1`: `npm install @vaultody-com/sdk@next`, `pip install --pre vaultody-sdk`,
-`composer require "vaultody/sdk:^0.9@RC"`. It embeds the production response-signing root. Until production signs
-responses, a release candidate accepts unsigned ones and marks vault pins unverified (trust on first use); the first
-signed response latches its origin. See [docs/RELEASING.md](docs/RELEASING.md).
+The first release candidate is `0.9.0-rc.1`: `npm install @vaultody-com/sdk@next`, `pip install "vaultody-sdk>=0.9.0rc1"`
+(not `--pre`, which would take pre-releases of its dependencies too), `composer require "vaultody/sdk:^0.9@RC"`. It
+embeds the production response-signing root. Until production signs responses, a release candidate accepts unsigned
+ones and marks vault pins unverified (trust on first use); the first signed response latches its origin. See
+[docs/RELEASING.md](docs/RELEASING.md).
 
 The API methods: one per documented operation of API version `2026-03-20` (32: the 31 published and
 `listApiKeySigningKeys`, still pending in the docs), grouped and named as the API reference groups and names
@@ -174,7 +175,8 @@ scripts/release/pack.sh dist && node scripts/release/check-packages.mjs dist   #
 ```
 
 CI (`.github/workflows/test.yml`) runs Node 22, 24 and 26, Python 3.10 to 3.15 and PHP 8.2 to 8.5, the
-Python type check (`mypy --strict` on 3.10 and 3.15), the pin file across the three languages
+Python type check (`mypy --strict` on 3.10 and 3.15), the Python wheels installed and imported as a client installs
+them (with and without `--pre`, on 3.10 and 3.15), the pin file across the three languages
 (`node conformance/interop/run.mjs`), the coverage check and the vector checks; `secret-scan.yml` runs the history scan;
 `release-dry-run.yml` builds and checks every package as a release would. `release.yml` publishes, by hand
 ([`docs/RELEASING.md`](docs/RELEASING.md)). Security reports: [`SECURITY.md`](SECURITY.md).
