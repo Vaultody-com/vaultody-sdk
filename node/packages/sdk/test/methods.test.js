@@ -400,7 +400,7 @@ describe('addresses through the methods: checked against the pinned vault xpub',
     const answer = data => ({ status: 200, body: { apiVersion: '2026-03-20', requestId: 'r', data } });
     async function withVault(fn) {
         const env = await setup();
-        env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', mpcKeys: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
+        env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', xpubs: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
         try {
             await fn(env);
         } finally {
@@ -411,7 +411,7 @@ describe('addresses through the methods: checked against the pinned vault xpub',
     it('listVaults pins the vault keys; a changed xpub is the alarm', () => withVault(async env => {
         const page = await env.client.vaults.listVaults({ networkType: 'main' });
         assert.deepEqual(page.meta.vaultKeys, [{ vaultId: VAULT, status: 'verified', outcome: 'pinned' }]);
-        env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', mpcKeys: [{ algorithm: 'ECDSA', xpub: other.xpub }] }];
+        env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', xpubs: [{ algorithm: 'ECDSA', xpub: other.xpub }] }];
         await assert.rejects(env.client.vaults.listVaults({ networkType: 'main' }), error => error instanceof sdk.VaultKeyChangedError);
         await assert.rejects(async () => {
             // eslint-disable-next-line no-unused-vars

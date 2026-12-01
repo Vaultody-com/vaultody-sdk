@@ -97,7 +97,7 @@ Until the environment signs responses, every answer is `absent` and accepted in 
 SDKs' default `when-present` mode, and each client raises `unsigned_response_accepted` once (each client
 instance: the wrong-passphrase case makes a second one) with one warning. A client given response-signing roots
 is strict instead, from its first answer (`negative.rootsOnUnsignedOrigin`). Vault xpubs are pinned from
-`listVaults` only when the API shows `mpcKeys`; while it hides them (with the address path fields), every vault
+`listVaults` only when the API shows `xpubs`; while it hides them (with the address path fields), every vault
 is `not_verifiable`, nothing is pinned, and every address is `not_verifiable` too.
 
 Every client starts from the same pin file, `pins-<client>.json`, seeded with the vectors' canonical

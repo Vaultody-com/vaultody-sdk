@@ -114,7 +114,7 @@ function vectorVaults() {
     const vaults = { main: [], test: [] };
     for (const { name, algorithm, xpub } of ADDRESSES.xpubs) {
         for (const type of ['main', 'test']) {
-            vaults[type].push({ id: vaultIdOf(name, type), type, name, mpcKeys: [{ algorithm, xpub }] });
+            vaults[type].push({ id: vaultIdOf(name, type), type, name, xpubs: [{ algorithm, xpub }] });
         }
     }
 
@@ -208,7 +208,7 @@ describe('test-vectors/address-v1.json through the pipeline', () => {
 describe('pins and address checks', () => {
     const c = ADDRESSES.cases.find(item => item.blockchain === 'bitcoin' && item.network === 'mainnet' && item.addressFormatWire === 'p2wpkh');
     const xpub = c.xpub;
-    const vault = (keys, extra = {}) => ({ id: VAULT, type: 'main', name: 'Vault', ...(keys === null ? {} : { mpcKeys: keys }), ...extra });
+    const vault = (keys, extra = {}) => ({ id: VAULT, type: 'main', name: 'Vault', ...(keys === null ? {} : { xpubs: keys }), ...extra });
     const deposit = (fields = {}) => ({
         address: c.address, label: 'deposit', accountIndex: c.accountIndex, isChange: c.change, addressIndex: c.addressIndex, addressFormat: c.addressFormatWire, ...fields,
     });

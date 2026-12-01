@@ -119,16 +119,16 @@ def read_vault_list(items):
         if not isinstance(item, Mapping) or not isinstance(item.get("id"), str) or not item["id"]:
             raise TypeError("a vault in the list has no id")
         keys = {"ECDSA": None, "EDDSA": None}
-        mpc_keys = item.get("mpcKeys")
-        if mpc_keys is None:
-            mpc_keys = []
-        if not isinstance(mpc_keys, list):
-            raise TypeError("vault {} has a malformed mpcKeys list".format(item["id"]))
-        for entry in mpc_keys:
+        xpubs = item.get("xpubs")
+        if xpubs is None:
+            xpubs = []
+        if not isinstance(xpubs, list):
+            raise TypeError("vault {} has a malformed xpubs list".format(item["id"]))
+        for entry in xpubs:
             if not isinstance(entry, Mapping) or not isinstance(entry.get("algorithm"), str) or not isinstance(entry.get("xpub"), str) or not entry["xpub"]:
-                raise TypeError("vault {} has an mpcKeys entry without an algorithm and an xpub".format(item["id"]))
+                raise TypeError("vault {} has an xpubs entry without an algorithm and an xpub".format(item["id"]))
             algorithm = entry["algorithm"].upper()
-            # As on the server (mpcKeys.find): the first key of an algorithm counts; others are ignored.
+            # As on the server: the first key of an algorithm counts; others are ignored.
             if algorithm in keys and keys[algorithm] is None:
                 keys[algorithm] = entry["xpub"]
         vaults.append({"vaultId": item["id"], "type": item.get("type"), "keys": keys})

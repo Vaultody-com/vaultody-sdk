@@ -597,7 +597,7 @@ const XPUBS = Object.freeze({
 
 const shortHash = xpub => crypto.createHash('sha256').update(xpub, 'utf8').digest('hex').slice(0, 16);
 
-const vaultItem = (id, mpcKeys, extra = {}) => ({
+const vaultItem = (id, xpubs, extra = {}) => ({
     backuped: true,
     changeAddressesCount: 0,
     color: '#2684FF',
@@ -606,7 +606,7 @@ const vaultItem = (id, mpcKeys, extra = {}) => ({
     id,
     name: `Vault ${id.slice(-2)}`,
     type: 'main',
-    ...(mpcKeys === undefined ? {} : { mpcKeys }),
+    ...(xpubs === undefined ? {} : { xpubs }),
     ...extra,
 });
 const keysOf = (ecdsa, eddsa) => [
@@ -755,8 +755,8 @@ function buildVaultKeyPins() {
             steps: [{ items: [vaultItem(VAULT_SMART, [])], expected: { outcomes: [{ vaultId: VAULT_SMART, outcome: 'not_verifiable' }], pinsAfter: [] } }],
         },
         {
-            name: 'smart_vault_without_mpc_keys_field',
-            description: 'mpcKeys absent altogether (the field is hidden until the SDK ships): not verifiable as well.',
+            name: 'smart_vault_without_xpubs_field',
+            description: 'xpubs absent altogether (the field is hidden until the SDK ships): not verifiable as well.',
             steps: [{ items: [vaultItem(VAULT_SMART, undefined)], expected: { outcomes: [{ vaultId: VAULT_SMART, outcome: 'not_verifiable' }], pinsAfter: [] } }],
         },
         {
@@ -783,7 +783,7 @@ function buildVaultKeyPins() {
         },
         {
             name: 'algorithm_names_case_insensitive',
-            description: 'mpcKeys algorithm names are read in uppercase, as the API compares them.',
+            description: 'Algorithm names in xpubs are read in uppercase, as the API compares them.',
             steps: [{
                 items: [vaultItem(A, [{ algorithm: 'ecdsa', xpub: XPUBS.ecdsa1 }, { algorithm: 'EdDSA', xpub: XPUBS.eddsa1 }])],
                 expected: { outcomes: [{ vaultId: A, outcome: 'pinned' }], pinsAfter: [pin(A, 'ecdsa1', 'eddsa1')] },
@@ -791,7 +791,7 @@ function buildVaultKeyPins() {
         },
         {
             name: 'first_key_of_an_algorithm_wins',
-            description: 'Two entries for one algorithm: the first counts, as on the server (mpcKeys.find); unknown algorithms are ignored.',
+            description: 'Two entries for one algorithm: the first counts, as on the server; unknown algorithms are ignored.',
             steps: [{
                 items: [vaultItem(A, [{ algorithm: 'ECDSA', xpub: XPUBS.ecdsa1 }, { algorithm: 'ECDSA', xpub: XPUBS.ecdsa2 }, { algorithm: 'SCHNORR', xpub: XPUBS.eddsa2 }])],
                 expected: { outcomes: [{ vaultId: A, outcome: 'pinned' }], pinsAfter: [pin(A, 'ecdsa1', null)] },
@@ -929,7 +929,7 @@ function buildVaultKeyPins() {
         },
         rules: {
             order: 'Verify the answer first (requireResponseSignature false: signed answers must verify, unsigned ones are accepted as unsigned). A refused answer touches no pin.',
-            vaults: 'Each item of data.items: id, type and the xpub of each algorithm in mpcKeys (algorithm read in uppercase; the first entry of an algorithm counts; algorithms other than ECDSA and EDDSA are ignored). An item without any such key has nothing to pin and is not_verifiable.',
+            vaults: 'Each item of data.items: id, type and the xpub of each algorithm in xpubs (algorithm read in uppercase; the first entry of an algorithm counts; algorithms other than ECDSA and EDDSA are ignored). An item without any such key has nothing to pin and is not_verifiable.',
             outcomes: 'No pin yet: pinned, verified if the answer was signed, else unverified. Same xpubs as the pin: unchanged, except an unverified pin and a signed answer, which is upgraded to verified. A pinned xpub that differs or is missing: an alarm.',
             alarm: 'Any alarm refuses the whole answer: no pin is written or changed, not even for other vaults in it. Each alarm names the vault, the algorithm, the reason (xpub_changed, xpub_missing, xpub_added, type_changed) and the first 16 hex characters of SHA-256 of each xpub (never the xpub itself; null where there is none), ECDSA before EDDSA, then the type, in the order of the answer.',
             refused: 'A pinned vault that gains an algorithm it did not have (xpub_added: pinned null, seen the hash of the new xpub) and a vault whose type changes (type_changed: algorithm, pinned and seen null) are alarms like any other: refused, fail closed. The client confirms a legitimate change out of band and re-pins the vault: the command line (npx @vaultody-com/sdk vault-keys accept) or the store\'s replace.',
