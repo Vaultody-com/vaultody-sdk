@@ -6,6 +6,12 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Unreleased
 
+## 0.9.0-rc.2
+
+The second release candidate: `0.9.0-rc.1` with upper bounds on the Python dependencies, so pip no longer takes the
+httpx 1.0 development releases that broke `import vaultody_sdk`. Nothing else changes; the embedded production root
+and the response-signing behaviour are those of `0.9.0-rc.1`.
+
 - Python: `vaultody-sdk` needs `httpx` below 1.0 (`httpx>=0.27,<1`), and the `requests` extra of `vaultody-verify`
   `requests` below 3. `pip install --pre vaultody-sdk`, as the `0.9.0-rc.1` instructions said, also took an httpx 1.0
   development release, and `import vaultody_sdk` failed (`module 'httpx' has no attribute 'ConnectError'`). The
