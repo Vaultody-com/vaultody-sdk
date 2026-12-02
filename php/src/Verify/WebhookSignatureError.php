@@ -41,7 +41,8 @@ final class WebhookSignatureError extends \RuntimeException
         self::WRONG_WEBHOOK,
     ];
 
-    public function __construct(public readonly string $reason, string $detail, public readonly string $scheme = 'hmac')
+    /** @param string $detail what failed, for logs; not meant to be matched on */
+    public function __construct(public readonly string $reason, public readonly string $detail, public readonly string $scheme = 'hmac')
     {
         parent::__construct(sprintf('Vaultody webhook signature check failed (%s): %s', $reason, $detail));
     }

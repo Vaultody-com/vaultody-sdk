@@ -9,7 +9,8 @@ namespace Vaultody\Sdk;
  * returned (isKnown() false), never refused, so a new event type does not break a receiver.
  *
  * $scheme is the signature that passed: 'vaultody' (the X-Vaultody-* headers; $timestamp is when this attempt was
- * signed) or 'hmac' (X-Signature; $secretIndex is the configured secret that matched).
+ * signed) or 'hmac' (X-Signature; $secretIndex is the configured secret that matched, and $vaultodySignatureError why
+ * the Vaultody signature failed when mode 'either' accepted X-Signature instead).
  *
  * Neither signature proves that a delivery is new: Vaultody retries a delivery that failed and may deliver the same
  * event more than once. The Vaultody signature refuses a delivery signed more than the tolerance (5 minutes) ago, so
@@ -61,6 +62,8 @@ final class WebhookEvent
         public readonly string $scheme = 'hmac',
         /** when this delivery attempt was signed (Unix seconds), for the Vaultody signature; null for X-Signature */
         public readonly ?int $timestamp = null,
+        /** why the Vaultody signature failed, when mode 'either' accepted the delivery by X-Signature instead */
+        public readonly ?Exception\WebhookSignatureError $vaultodySignatureError = null,
     ) {
     }
 

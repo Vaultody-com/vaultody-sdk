@@ -52,7 +52,7 @@ final class Vaultody
         $this->transactions = new Transactions($this->transport);
         $this->apiKeys = new ApiKeys($this->transport);
         // The Vaultody signature on webhook deliveries is certified through the same roots as responses.
-        $this->webhooks = new Webhooks($this->transport->roots());
+        $this->webhooks = new Webhooks($this->transport->roots(), $this->transport->warn(...));
     }
 
     /**

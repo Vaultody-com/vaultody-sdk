@@ -74,21 +74,25 @@ $page->items; $page->hasMore; $next = $page->nextPage();
   is checked against the client's `roots` (the embedded production root unless you set them); `X-Signature`
   (`webhook-v1.json`) is an HMAC with the webhook's signing secret (several secrets cover a rotation; `null` for none).
   `'mode' => 'either'` (the default with a secret): a delivery that carries any `X-Vaultody-*` header is judged by the
-  Vaultody signature alone, and a failure there is final; one with none of them by `X-Signature`. `'vaultody'` (the
-  default without a secret): the Vaultody signature only. `'hmac'`: `X-Signature` only. `'toleranceSeconds'` (300):
-  a delivery signed further from your clock is refused (`stale`); `'expectedWebhookIds'`: refuse a delivery for a
-  webhook that is not yours (`wrong_webhook`); also `'roots'` and `'now'`. `$event->scheme` is the signature that
-  passed (`vaultody` with `$event->timestamp`, or `hmac` with `$event->secretIndex`). A bad signature throws
-  `WebhookSignatureError` with `$scheme` and `$reason` (`vaultody`: `missing`, `invalid`, `unsupported_version`,
+  Vaultody signature first; if that fails but `X-Signature` verifies, it is accepted as `hmac`, with
+  `$event->vaultodySignatureError` and one warning through the client's `logger` (else `error_log()`), and if
+  `X-Signature` fails too the Vaultody failure is thrown; one with none of those headers by `X-Signature`. With the
+  secret a delivery can be signed anyway, so the fallback accepts nothing the secret alone would not, while a receiver's
+  clock that is off or an ended certificate on Vaultody's side does not make it miss deliveries. `'vaultody'` (the
+  default without a secret): the Vaultody signature only, never a fallback. `'hmac'`: `X-Signature` only.
+  `'toleranceSeconds'` (300): a delivery signed further from your clock is refused (`stale`); `'expectedWebhookIds'`:
+  refuse a delivery for a webhook that is not yours (`wrong_webhook`); also `'roots'` and `'now'`. `$event->scheme` is
+  the signature that passed (`vaultody` with `$event->timestamp`, or `hmac` with `$event->secretIndex`). A bad signature
+  throws `WebhookSignatureError` with `$scheme` and `$reason` (`vaultody`: `missing`, `invalid`, `unsupported_version`,
   `unknown_root`, `expired`, `stale`, `wrong_webhook`; `hmac`: `missing`, `malformed`, `mismatch`, `wrong_webhook`), a
   signed body that is no event `WebhookPayloadError`. Neither signature proves that a delivery is new: Vaultody retries
   a delivery that failed and may deliver the same event more than once. Keep the (`webhookId`, `idempotencyKey`) of each
   delivery you acted on for at least the tolerance and skip a repeat, recorded only after acting; and before acting on
   an event, check whether you already did, keyed on what the event is about, as the developer docs' Webhook
   Notifications page says (outgoing transaction events: `item['requestId']` and the event; incoming ones:
-  `item['transactionId']`, `item['address']`, the event and `item['currentConfirmations']`, with
-  `parentTransactionId` and `operationId` in place of `transactionId` for an internal transfer). The SDK stores
-  nothing. `Verify\Webhook::verifyDelivery()` is the same check without the event.
+  `item['transactionId']`, `item['address']`, the event and `item['currentConfirmations']`, with `parentTransactionId`
+  and `operationId` in place of `transactionId` for an internal transfer). The SDK stores nothing.
+  `Verify\Webhook::verifyDelivery()` is the same check without the event.
 
 The methods are the only way to call the API; the client exposes no lower-level request call.
 

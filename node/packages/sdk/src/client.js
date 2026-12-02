@@ -24,7 +24,7 @@ const { readConfiguredPins } = require('./vaultKeys');
 const { prepareSigner } = require('./signer');
 const { Page, Pager, pagingOf } = require('./page');
 const { paginate } = require('./pagination');
-const { verifyWebhook } = require('./webhooks');
+const { verifyWebhookWarning } = require('./webhooks');
 const { validateParams } = require('./params');
 const { NAMESPACES } = require('./api');
 const { securityEvent } = require('./securityEvents');
@@ -367,7 +367,8 @@ class Vaultody {
         this.webhooks = Object.freeze({
             /**
              * Verifies a webhook delivery and reads its event (webhooks.js). The Vaultody signature is checked against
-             * this client's roots: the roots option when given (test environments), else the embedded ones.
+             * this client's roots: the roots option when given (test environments), else the embedded ones. A Vaultody
+             * signature that failed where mode 'either' accepted X-Signature instead is warned about through the logger.
              *
              * @param {Buffer|Uint8Array|ArrayBuffer|string} rawBody
              * @param {Object|Headers|Map} headers
@@ -380,12 +381,12 @@ class Vaultody {
                 const use = secrets === undefined || secrets === null ? this.#webhookSecrets : secrets;
                 const settings = options === undefined || options === null ? {} : options;
                 if (!isObject(settings)) {
-                    return verifyWebhook(rawBody, headers, use, settings);
+                    return verifyWebhookWarning(warn, rawBody, headers, use, settings);
                 }
                 // A call's own roots win; without them (or with null), the client's.
                 const roots = settings.roots === undefined || settings.roots === null ? verifyRoots : settings.roots;
 
-                return verifyWebhook(rawBody, headers, use, { ...settings, ...(roots === undefined || roots === null ? {} : { roots }) });
+                return verifyWebhookWarning(warn, rawBody, headers, use, { ...settings, ...(roots === undefined || roots === null ? {} : { roots }) });
             },
         });
     }

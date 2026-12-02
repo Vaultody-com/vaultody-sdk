@@ -24,7 +24,11 @@ use Vaultody\Sdk\Verify\WebhookSignatureError as VerifyWebhookSignatureError;
  * key certified through the same root as API responses signs the time of the attempt, the webhook id, the idempotency
  * key and a hash of the body (test-vectors/webhook-signing-v1.json). The mode option says which one counts:
  *  - 'either' (the default when secrets are given): the Vaultody signature when the delivery carries any of its
- *    headers, and then a failure is final; X-Signature when it carries none;
+ *    headers; if it fails there but X-Signature verifies, the delivery is accepted as 'hmac', with
+ *    $vaultodySignatureError and one warning saying why (if X-Signature fails too, the Vaultody failure is thrown).
+ *    Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone would not, while a
+ *    clock that is off or an ended certificate does not make you miss deliveries. X-Signature when the delivery
+ *    carries none of those headers;
  *  - 'vaultody' (the default without secrets): the Vaultody signature only;
  *  - 'hmac': X-Signature only.
  */
@@ -33,8 +37,9 @@ final class Webhooks
     /**
      * @param list<Root>|null $roots the roots the Vaultody signature is checked against: the client's roots option, or
      *        null for the ones this build embeds
+     * @param (\Closure(string): void)|null $warn where a warning goes: the client's logger; null: error_log()
      */
-    public function __construct(private readonly ?array $roots = null)
+    public function __construct(private readonly ?array $roots = null, private readonly ?\Closure $warn = null)
     {
     }
 
@@ -48,8 +53,8 @@ final class Webhooks
      *        keys to trust instead of the client's (test environments). now: Unix seconds or a date. toleranceSeconds
      *        (300): how far the delivery's signing time may be from this machine's clock. expectedWebhookIds: the ids
      *        of your webhooks; a delivery for another one is refused (wrong_webhook).
-     * @throws WebhookSignatureError the delivery fails its check ($reason; $scheme says which signature was judged);
-     *         do not act on the body
+     * @throws WebhookSignatureError the delivery fails its check ($reason; $scheme says which signature was judged; in
+     *         mode 'either' the Vaultody signature's failure when X-Signature fails too); do not act on the body
      * @throws ConfigurationError no usable secret where the mode needs one, a malformed root, or a delivery with the
      *         Vaultody signature and no root to check it ($code no_root_keys)
      * @throws WebhookPayloadError a correctly signed body that is not a JSON object with data.event
@@ -92,6 +97,18 @@ final class Webhooks
         }
         $item = ($data->item ?? null) instanceof \stdClass ? Json::toArray($data->item) : [];
         $text = static fn (mixed $value): ?string => is_string($value) ? $value : null;
+        $vaultodySignatureError = null;
+        $failure = $verdict['vaultodySignatureError'];
+        if ($failure !== null) {
+            $vaultodySignatureError = new WebhookSignatureError($failure->reason, sprintf('the Vaultody signature failed (%s): %s', $failure->reason, $failure->detail), $failure, 'vaultody');
+            $this->warning(sprintf(
+                'Vaultody webhook delivery %s/%s accepted by X-Signature: its Vaultody signature failed (%s: %s). Mode "vaultody" refuses such deliveries.',
+                $text($payload->webhookId ?? null) ?? '?',
+                $text($payload->idempotencyKey ?? null) ?? '?',
+                $failure->reason,
+                $failure->detail,
+            ));
+        }
 
         return new WebhookEvent(
             $data->event,
@@ -104,6 +121,21 @@ final class Webhooks
             $verdict['secretIndex'],
             $verdict['scheme'],
             $verdict['timestamp'],
+            $vaultodySignatureError,
         );
+    }
+
+    /** One warning line, through the client's logger, else error_log(); a failing logger never breaks a call. */
+    private function warning(string $message): void
+    {
+        try {
+            if ($this->warn !== null) {
+                ($this->warn)($message);
+            } else {
+                error_log('vaultody-sdk: ' . $message);
+            }
+        } catch (\Throwable) {
+            // a logger must not break a call
+        }
     }
 }

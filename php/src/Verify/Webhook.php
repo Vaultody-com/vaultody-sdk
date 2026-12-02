@@ -21,8 +21,11 @@ namespace Vaultody\Sdk\Verify;
  *
  * verifyDelivery() takes a mode:
  *  - `either` (the default when secrets are given): a delivery that carries any X-Vaultody-* header is judged by the
- *    Vaultody signature alone, and a failure there is final (no fallback to X-Signature); a delivery with none of
- *    those headers is judged by X-Signature;
+ *    Vaultody signature first. When that fails, X-Signature is checked: if it verifies, the delivery is accepted as
+ *    `hmac` and the result's vaultodySignatureError says why the Vaultody signature failed; if not, the Vaultody
+ *    failure is thrown. Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone
+ *    would not, while a clock that is off or an ended certificate does not make a receiver miss deliveries. A
+ *    delivery with none of those headers is judged by X-Signature;
  *  - `vaultody` (the default when no secret is given): the Vaultody signature only;
  *  - `hmac`: X-Signature only.
  *
@@ -116,9 +119,11 @@ final class Webhook
      *        or a date. toleranceSeconds (300): how far the delivery's signing time may be from this machine's clock.
      *        expectedWebhookIds: the ids of this receiver's webhooks; a delivery for another one is refused
      *        (wrong_webhook).
-     * @return array{valid: true, scheme: string, secretIndex: ?int, webhookId: ?string, idempotencyKey: ?string, timestamp: ?int, rootId: ?string, webhookKeyId: ?string, podKeyId: ?string}
-     *         scheme 'hmac': only secretIndex is set; scheme 'vaultody': everything but secretIndex
-     * @throws WebhookSignatureError the delivery fails verification; $scheme says which signature was judged
+     * @return array{valid: true, scheme: string, secretIndex: ?int, webhookId: ?string, idempotencyKey: ?string, timestamp: ?int, rootId: ?string, webhookKeyId: ?string, podKeyId: ?string, vaultodySignatureError: ?WebhookSignatureError}
+     *         scheme 'hmac': secretIndex is set, and vaultodySignatureError when mode 'either' accepted X-Signature
+     *         after the Vaultody signature failed; scheme 'vaultody': everything but those two
+     * @throws WebhookSignatureError the delivery fails verification; $scheme says which signature was judged (in mode
+     *         'either', the Vaultody signature's failure when X-Signature does not verify either)
      * @throws ConfigurationError no usable secret where the mode needs one, a malformed root, or a delivery with the
      *         Vaultody signature and no root keys
      * @throws \InvalidArgumentException an argument of the wrong shape
@@ -130,24 +135,50 @@ final class Webhook
             throw new \InvalidArgumentException('rawBody must be the raw body as received (a string); verify before decoding the JSON');
         }
 
-        $result = [
-            'valid' => true, 'scheme' => 'hmac', 'secretIndex' => null, 'webhookId' => null, 'idempotencyKey' => null,
-            'timestamp' => null, 'rootId' => null, 'webhookKeyId' => null, 'podKeyId' => null,
-        ];
         if ($settings['mode'] === 'hmac' || ($settings['mode'] === 'either' && !self::carriesVaultodySignature($headers))) {
-            $result['secretIndex'] = self::checkHmac($rawBody, $headers, $settings['secrets'] ?? []);
-            if ($settings['expectedWebhookIds'] !== null) {
-                $payload = self::bodyObject($rawBody);
-                $webhookId = $payload?->webhookId ?? null;
-                if (!is_string($webhookId) || !in_array($webhookId, $settings['expectedWebhookIds'], true)) {
-                    throw new WebhookSignatureError(WebhookSignatureError::WRONG_WEBHOOK, 'the delivery body names no webhookId of expectedWebhookIds', 'hmac');
-                }
-            }
-
-            return $result;
+            return self::hmacResult($rawBody, $headers, $settings, null);
         }
 
-        return ['valid' => true, 'scheme' => 'vaultody', 'secretIndex' => null] + self::checkVaultodySignature($rawBody, $headers, $settings);
+        try {
+            $signed = self::checkVaultodySignature($rawBody, $headers, $settings);
+        } catch (WebhookSignatureError $failure) {
+            if ($settings['mode'] !== 'either') {
+                throw $failure;
+            }
+            // Mode "either": the secret can sign X-Signature anyway, so a delivery it verifies is accepted, with the
+            // reason the Vaultody signature failed. When X-Signature fails too, the Vaultody failure is the one thrown.
+            try {
+                return self::hmacResult($rawBody, $headers, $settings, $failure);
+            } catch (WebhookSignatureError) {
+                throw $failure;
+            }
+        }
+
+        return ['valid' => true, 'scheme' => 'vaultody', 'secretIndex' => null] + $signed + ['vaultodySignatureError' => null];
+    }
+
+    /**
+     * X-Signature, then expectedWebhookIds against the body, as the result of verifyDelivery().
+     *
+     * @param array<array-key, mixed> $headers
+     * @param array{mode: string, secrets: list<string>|null, roots: list<Root>|null, now: int, toleranceSeconds: int, expectedWebhookIds: list<string>|null} $settings
+     * @return array{valid: true, scheme: string, secretIndex: int, webhookId: null, idempotencyKey: null, timestamp: null, rootId: null, webhookKeyId: null, podKeyId: null, vaultodySignatureError: ?WebhookSignatureError}
+     */
+    private static function hmacResult(string $rawBody, array $headers, #[\SensitiveParameter] array $settings, ?WebhookSignatureError $vaultodySignatureError): array
+    {
+        $secretIndex = self::checkHmac($rawBody, $headers, $settings['secrets'] ?? []);
+        if ($settings['expectedWebhookIds'] !== null) {
+            $payload = self::bodyObject($rawBody);
+            $webhookId = $payload?->webhookId ?? null;
+            if (!is_string($webhookId) || !in_array($webhookId, $settings['expectedWebhookIds'], true)) {
+                throw new WebhookSignatureError(WebhookSignatureError::WRONG_WEBHOOK, 'the delivery body names no webhookId of expectedWebhookIds', 'hmac');
+            }
+        }
+
+        return [
+            'valid' => true, 'scheme' => 'hmac', 'secretIndex' => $secretIndex, 'webhookId' => null, 'idempotencyKey' => null,
+            'timestamp' => null, 'rootId' => null, 'webhookKeyId' => null, 'podKeyId' => null, 'vaultodySignatureError' => $vaultodySignatureError,
+        ];
     }
 
     /**

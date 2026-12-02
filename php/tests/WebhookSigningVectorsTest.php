@@ -15,6 +15,8 @@ use Vaultody\Sdk\Verify\Webhook;
 use Vaultody\Sdk\Verify\WebhookSignatureError;
 use Vaultody\Sdk\Webhooks;
 
+require_once __DIR__ . '/support/RecordingLogger.php';
+
 $vectors = vectors('webhook-signing-v1.json');
 const WEBHOOK_SIGNING_SECRET = 'TEST-ONLY webhook signing secret A';
 
@@ -136,7 +138,7 @@ $valid = $caseNamed('valid_current_root');
 
 $tests['webhook-signing: a valid delivery names the chain, and which signature passed'] = static function () use ($valid, $bodyOf, $optionsOf): void {
     $result = Webhook::verifyDelivery($bodyOf($valid), $valid['verify']['headers'], $optionsOf($valid));
-    check($result === ['valid' => true, 'scheme' => 'vaultody', 'secretIndex' => null] + $valid['expected']['result'], json_encode($result));
+    check($result === ['valid' => true, 'scheme' => 'vaultody', 'secretIndex' => null] + $valid['expected']['result'] + ['vaultodySignatureError' => null], json_encode($result));
 };
 
 $tests['webhook-signing: the tolerance is an option'] = static function () use ($caseNamed, $verdict, $bodyOf, $optionsOf): void {
@@ -172,15 +174,63 @@ $tests['webhook-signing: the body must be a UTF-8 JSON object, even when the sig
     }
 };
 
-$tests['webhook-signing: mode "either" takes X-Vaultody-* headers that fail as final, even next to a valid X-Signature'] = static function () use ($caseNamed, $bodyOf, $optionsOf, $hmacOf): void {
+$tests['webhook-signing: mode "either" falls back to a valid X-Signature when the Vaultody signature fails, and says why'] = static function () use ($caseNamed, $bodyOf, $optionsOf, $hmacOf): void {
+    foreach (['stale_too_old', 'pod_cert_expired', 'unknown_root', 'version_2', 'tampered_signature'] as $name) {
+        $vector = $caseNamed($name);
+        $body = $bodyOf($vector);
+        $headers = $vector['verify']['headers'] + ['X-Signature' => $hmacOf($body)];
+        $result = Webhook::verifyDelivery($body, $headers, $optionsOf($vector, ['mode' => 'either', 'secrets' => ['other secret', WEBHOOK_SIGNING_SECRET]]));
+        check($result['scheme'] === 'hmac' && $result['secretIndex'] === 1 && $result['timestamp'] === null, $name . ': accepted as hmac');
+        $failure = $result['vaultodySignatureError'];
+        check($failure instanceof WebhookSignatureError && $failure->reason === $vector['expected']['reason'] && $failure->scheme === 'vaultody' && $failure->detail !== '', $name . ': the reason');
+    }
+    // One header left over is enough to be judged by the Vaultody signature first.
+    $body = $bodyOf($caseNamed('stale_too_old'));
+    $result = Webhook::verifyDelivery($body, ['X-Signature' => $hmacOf($body), 'X-Vaultody-Webhook-Id' => 'x'], ['secrets' => WEBHOOK_SIGNING_SECRET]);
+    check($result['vaultodySignatureError']?->reason === 'missing', 'one header');
+};
+
+$tests['webhook-signing: mode "either" throws the Vaultody failure when X-Signature fails too; "vaultody" never falls back'] = static function () use ($caseNamed, $bodyOf, $optionsOf, $hmacOf): void {
     $stale = $caseNamed('stale_too_old');
     $body = $bodyOf($stale);
+    foreach ([[], ['X-Signature' => $hmacOf($body . ' ')], ['X-Signature' => 'x']] as $extra) {
+        $error = thrown(static fn () => Webhook::verifyDelivery($body, $stale['verify']['headers'] + $extra, $optionsOf($stale, ['mode' => 'either', 'secrets' => WEBHOOK_SIGNING_SECRET])), WebhookSignatureError::class);
+        check($error->reason === 'stale' && $error->scheme === 'vaultody', 'either: ' . json_encode($extra));
+    }
+    // expectedWebhookIds holds for X-Signature too, so a delivery for another webhook stays refused.
+    $wrong = $caseNamed('wrong_webhook');
+    $error = thrown(static fn () => Webhook::verifyDelivery($bodyOf($wrong), $wrong['verify']['headers'] + ['X-Signature' => $hmacOf($bodyOf($wrong))], $optionsOf($wrong, ['mode' => 'either', 'secrets' => WEBHOOK_SIGNING_SECRET])), WebhookSignatureError::class);
+    check($error->reason === 'wrong_webhook' && $error->scheme === 'vaultody', 'wrong webhook');
     $headers = $stale['verify']['headers'] + ['X-Signature' => $hmacOf($body)];
-    $error = thrown(static fn () => Webhook::verifyDelivery($body, $headers, $optionsOf($stale, ['mode' => 'either', 'secrets' => WEBHOOK_SIGNING_SECRET])), WebhookSignatureError::class);
-    check($error->reason === 'stale' && $error->scheme === 'vaultody', 'stale');
-    // One header left over is enough to be judged by the Vaultody signature.
-    $error = thrown(static fn () => Webhook::verifyDelivery($body, ['X-Signature' => $hmacOf($body), 'X-Vaultody-Webhook-Id' => 'x'], ['secrets' => WEBHOOK_SIGNING_SECRET]), WebhookSignatureError::class);
-    check($error->reason === 'missing' && $error->scheme === 'vaultody', 'one header');
+    foreach ([['secrets' => WEBHOOK_SIGNING_SECRET], []] as $extra) {
+        $error = thrown(static fn () => Webhook::verifyDelivery($body, $headers, $optionsOf($stale, $extra)), WebhookSignatureError::class);
+        check($error->reason === 'stale' && $error->scheme === 'vaultody', 'vaultody: ' . json_encode(array_keys($extra)));
+    }
+};
+
+$tests['webhook-signing: the client accepts the fallback with vaultodySignatureError and one warning through its logger'] = static function () use ($caseNamed, $bodyOf, $hmacOf, $signingRoot): void {
+    $stale = $caseNamed('stale_too_old');
+    $logger = new RecordingLogger();
+    $client = new Vaultody([
+        'apiKey' => 'TEST-ONLY-key', 'apiSecret' => base64_encode('TEST-ONLY secret'), 'passphrase' => 'TEST-ONLY passphrase',
+        'roots' => array_map($signingRoot, $stale['verify']['pinnedRoots']), 'logger' => $logger,
+    ]);
+    $body = $bodyOf($stale);
+    $signed = $stale['verify']['headers'] + ['X-Signature' => $hmacOf($body)];
+    $now = ['now' => $stale['verify']['now']];
+    $event = $client->webhooks->verify($body, $signed, WEBHOOK_SIGNING_SECRET, $now);
+    check($event->scheme === 'hmac' && $event->secretIndex === 0 && $event->timestamp === null, 'accepted as hmac');
+    $failure = $event->vaultodySignatureError;
+    check($failure instanceof SdkWebhookSignatureError && $failure->reason === 'stale' && $failure->scheme === 'vaultody', 'the reason');
+    check(count($logger->warnings) === 1, 'one warning: ' . json_encode($logger->warnings));
+    check(str_starts_with($logger->warnings[0], sprintf('Vaultody webhook delivery %s/%s accepted by X-Signature: its Vaultody signature failed (stale: ', $event->webhookId, $event->idempotencyKey)), $logger->warnings[0]);
+    $logger->warnings = [];
+    // X-Signature wrong too: the Vaultody reason. No secret, or mode "vaultody": no fallback.
+    foreach ([['another secret', []], [null, []], [WEBHOOK_SIGNING_SECRET, ['mode' => 'vaultody']]] as [$secrets, $options]) {
+        $error = thrown(static fn () => $client->webhooks->verify($body, $signed, $secrets, $now + $options), SdkWebhookSignatureError::class);
+        check($error->reason === 'stale' && $error->scheme === 'vaultody', 'refused: ' . json_encode([$secrets, $options]));
+    }
+    check($logger->warnings === [], 'no warning for a refusal');
 };
 
 $tests['webhook-signing: mode "either" judges a delivery without X-Vaultody-* headers by X-Signature, with no root needed'] = static function () use ($valid, $bodyOf, $hmacOf): void {
@@ -189,7 +239,7 @@ $tests['webhook-signing: mode "either" judges a delivery without X-Vaultody-* he
     $options = ['mode' => 'either', 'secrets' => ['other secret', WEBHOOK_SIGNING_SECRET], 'roots' => ['current' => '', 'next' => '']];
     check(Webhook::verifyDelivery($body, $headers, $options) === [
         'valid' => true, 'scheme' => 'hmac', 'secretIndex' => 1, 'webhookId' => null, 'idempotencyKey' => null, 'timestamp' => null,
-        'rootId' => null, 'webhookKeyId' => null, 'podKeyId' => null,
+        'rootId' => null, 'webhookKeyId' => null, 'podKeyId' => null, 'vaultodySignatureError' => null,
     ], 'hmac result');
     $error = thrown(static fn () => Webhook::verifyDelivery($body . ' ', $headers, $options), WebhookSignatureError::class);
     check($error->reason === 'mismatch' && $error->scheme === 'hmac', 'mismatch');

@@ -11,10 +11,14 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
   embedded response-signing root (one chain of trust, no new root), certifies a signer key that signs the time of each
   delivery attempt, the webhook id, the idempotency key and a hash of the raw body.
   - `webhooks.verify(rawBody, headers, secrets?, options?)` takes a mode: `either` (the default when a secret is given:
-    a delivery that carries any `X-Vaultody-*` header is judged by that signature alone, with no fallback to
-    `X-Signature`; one with none of them by `X-Signature`), `vaultody` (the default without a secret) and `hmac`.
-    `webhooks.verify` without a secret no longer fails with `invalid_webhook_secret`: it accepts the Vaultody
-    signature only.
+    a delivery that carries any `X-Vaultody-*` header is judged by that signature first; if it fails but `X-Signature`
+    verifies, the delivery is accepted as `hmac`, with `vaultodySignatureError` (Python `vaultody_signature_error`) and
+    a warning through the client's logger saying why; if `X-Signature` fails too, the Vaultody failure is raised; one
+    with none of those headers by `X-Signature`), `vaultody` (the default without a secret; no fallback) and `hmac`.
+    With the secret a delivery can be signed anyway, so the fallback accepts nothing the secret alone would not, while a
+    clock that is off or an ended certificate does not make a receiver miss deliveries; receivers that want the
+    Vaultody signature only use `vaultody`. `webhooks.verify` without a secret no longer fails with
+    `invalid_webhook_secret`: it accepts the Vaultody signature only.
   - A delivery signed more than `toleranceSeconds` (Python `tolerance_seconds`, default 300) from the receiver's clock
     is refused as `stale`; `expectedWebhookIds` (Python `expected_webhook_ids`) refuses one for another webhook
     (`wrong_webhook`). The new reasons are `invalid`, `unsupported_version`, `unknown_root`, `expired`, `stale` and

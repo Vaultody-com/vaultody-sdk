@@ -1025,8 +1025,11 @@ final class Transport
         }
     }
 
-    /** One warning line, through the logger option, else error_log(); a failing logger never breaks a call. */
-    private function warn(string $message): void
+    /**
+     * One warning line, through the logger option, else error_log(); a failing logger never breaks a call. Public for
+     * the client's own parts (webhooks).
+     */
+    public function warn(string $message): void
     {
         try {
             if ($this->logger !== null) {

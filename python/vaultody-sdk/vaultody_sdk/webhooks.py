@@ -9,7 +9,11 @@ secret: a key certified through the same root as API responses signs the time of
 idempotency key and a hash of the body (test-vectors/webhook-signing-v1.json). ``mode`` says which one counts:
 
 - ``"either"`` (the default when secrets are given): the Vaultody signature when the delivery carries any of its
-  headers, and then a failure is final; X-Signature when it carries none;
+  headers; if it fails there but X-Signature verifies, the delivery is accepted as ``"hmac"``, with
+  ``vaultody_signature_error`` and one warning on the ``vaultody_sdk`` logger saying why (if X-Signature fails too,
+  the Vaultody failure is raised). Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the
+  secret alone would not, while a clock that is off or an ended certificate does not make you miss deliveries.
+  X-Signature when the delivery carries none of those headers;
 - ``"vaultody"`` (the default without secrets): the Vaultody signature only;
 - ``"hmac"``: X-Signature only.
 
@@ -28,6 +32,7 @@ use ``parentTransactionId`` and ``operationId`` in its place). The SDK stores no
 """
 
 import json
+import logging
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Optional, Sequence, Union
@@ -37,6 +42,8 @@ from vaultody_verify import verify_webhook_delivery
 from vaultody_verify.webhook import DEFAULT_TOLERANCE_SECONDS
 
 from .errors import WebhookPayloadError, WebhookSignatureError
+
+_LOG = logging.getLogger("vaultody_sdk")
 
 OUTGOING_EVENTS = frozenset((
     "TRANSACTION_REQUEST",
@@ -64,7 +71,9 @@ class WebhookEvent:
     ``event`` is ``data.event``; ``item`` is ``data.item`` as sent (unknown fields kept, amounts as
     strings); ``vault_id`` is the payload's ``walletId``. ``scheme`` is the signature that passed:
     ``"vaultody"`` (then ``timestamp`` is when this attempt was signed) or ``"hmac"`` (then
-    ``secret_index`` says which configured secret matched). ``raw`` is the whole parsed payload.
+    ``secret_index`` says which configured secret matched, and ``vaultody_signature_error`` why the
+    Vaultody signature failed when mode ``"either"`` accepted X-Signature instead). ``raw`` is the whole
+    parsed payload.
     """
 
     event: str
@@ -77,6 +86,7 @@ class WebhookEvent:
     raw: Mapping[str, Any] = field(repr=False)
     scheme: str = "hmac"
     timestamp: Optional[int] = None
+    vaultody_signature_error: Optional[WebhookSignatureError] = None
 
     @property
     def known(self) -> bool:
@@ -150,7 +160,8 @@ def verify(
     :returns: a WebhookEvent subclass: OutgoingTransactionEvent, IncomingTransactionEvent,
         IncomingTransactionRevertedEvent or UnknownWebhookEvent
     :raises WebhookSignatureError: the delivery fails its check (``reason``; ``scheme`` says which signature was
-        judged); the body was not parsed
+        judged; in mode ``"either"`` the Vaultody signature's failure when X-Signature fails too); the body was not
+        parsed
     :raises WebhookPayloadError: the signature checked out but the body is not a Vaultody event
     :raises vaultody_verify.ConfigurationError: no usable secret where the mode needs one, a malformed root, or a
         delivery with the Vaultody signature and no root to check it
@@ -175,6 +186,15 @@ def verify(
         item = {}
     if not isinstance(item, dict):
         raise WebhookPayloadError("the delivery's data.item is not an object")
+    vaultody_signature_error = None
+    failure = verification.vaultody_signature_error
+    if failure is not None:
+        vaultody_signature_error = WebhookSignatureError(failure.reason, failure.scheme, failure.detail)
+        _LOG.warning(
+            'Vaultody webhook delivery %s/%s accepted by X-Signature: its Vaultody signature failed (%s: %s). '
+            'Mode "vaultody" refuses such deliveries.',
+            _text(payload.get("webhookId")) or "?", _text(payload.get("idempotencyKey")) or "?", failure.reason, failure.detail,
+        )
     return _class_of(data["event"])(
         event=data["event"],
         item=MappingProxyType(item),
@@ -186,6 +206,7 @@ def verify(
         raw=MappingProxyType(payload),
         scheme=verification.scheme,
         timestamp=verification.timestamp,
+        vaultody_signature_error=vaultody_signature_error,
     )
 
 

@@ -17,8 +17,11 @@
 ``verify_webhook_delivery`` takes a mode:
 
 - ``either`` (the default when secrets are given): a delivery that carries any X-Vaultody-* header is judged by the
-  Vaultody signature alone, and a failure there is final (no fallback to X-Signature); a delivery with none of those
-  headers is judged by X-Signature;
+  Vaultody signature first. When that fails, X-Signature is checked: if it verifies, the delivery is accepted as
+  ``hmac`` and the result's ``vaultody_signature_error`` says why the Vaultody signature failed; if not, the Vaultody
+  failure is raised. Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone
+  would not, while a clock that is off or an ended certificate does not make a receiver miss deliveries. A delivery
+  with none of those headers is judged by X-Signature;
 - ``vaultody`` (the default when no secret is given): the Vaultody signature only;
 - ``hmac``: X-Signature only.
 
@@ -139,10 +142,11 @@ class WebhookVerification:
 class WebhookDeliveryVerification:
     """A delivery that checked out, and which signature passed.
 
-    ``scheme`` is ``"vaultody"`` or ``"hmac"``. For ``"hmac"`` only ``secret_index`` is set (the first configured
-    secret that matched). For ``"vaultody"`` everything but ``secret_index``: the signed ``webhook_id`` and
-    ``idempotency_key``, the ``timestamp`` of this attempt, and the ``root_id``, ``webhook_key_id`` and ``pod_key_id``
-    of the certificate chain.
+    ``scheme`` is ``"vaultody"`` or ``"hmac"``. For ``"hmac"`` ``secret_index`` is set (the first configured secret
+    that matched), and ``vaultody_signature_error`` when mode ``either`` accepted X-Signature after the Vaultody
+    signature failed: the WebhookSignatureError it failed with. For ``"vaultody"`` everything but those two: the
+    signed ``webhook_id`` and ``idempotency_key``, the ``timestamp`` of this attempt, and the ``root_id``,
+    ``webhook_key_id`` and ``pod_key_id`` of the certificate chain.
     """
 
     valid: bool
@@ -154,6 +158,7 @@ class WebhookDeliveryVerification:
     root_id: Optional[str] = None
     webhook_key_id: Optional[str] = None
     pod_key_id: Optional[str] = None
+    vaultody_signature_error: Optional[WebhookSignatureError] = None
 
 
 def _fail(reason, detail, scheme="vaultody"):
@@ -417,7 +422,8 @@ def verify_webhook_delivery(
         (``wrong_webhook``)
     :returns: WebhookDeliveryVerification
     :raises WebhookSignatureError: the delivery is not proven to come from Vaultody; ``.reason`` says why and
-        ``.scheme`` which signature was judged
+        ``.scheme`` which signature was judged (in mode ``either``, the Vaultody signature's failure when X-Signature
+        does not verify either)
     :raises ConfigurationError: no usable secret where the mode needs one, a malformed root, or a delivery with the
         Vaultody signature and no root keys
     :raises TypeError, ValueError: an argument of the wrong type or value
@@ -448,14 +454,31 @@ def verify_webhook_delivery(
     _require_headers(headers)
 
     if mode == "hmac" or (mode == "either" and not _carries_vaultody_signature(headers)):
-        secret_index = _check_hmac(body, headers, candidates)
-        if expected is not None:
-            payload = _body_object(body)
-            if payload is None or not isinstance(payload.get("webhookId"), str) or payload["webhookId"] not in expected:
-                raise _fail("wrong_webhook", "the delivery body names no webhookId of expected_webhook_ids", "hmac")
-        return WebhookDeliveryVerification(valid=True, scheme="hmac", secret_index=secret_index)
+        return _hmac_result(body, headers, candidates, expected, None)
 
-    return _check_vaultody_signature(body, headers, parsed_roots, now, tolerance_seconds, expected)
+    try:
+        return _check_vaultody_signature(body, headers, parsed_roots, now, tolerance_seconds, expected)
+    except WebhookSignatureError as failure:
+        if mode != "either":
+            raise
+        # Mode "either": the secret can sign X-Signature anyway, so a delivery it verifies is accepted, with the reason
+        # the Vaultody signature failed. When X-Signature fails too, the Vaultody failure is the one raised.
+        try:
+            return _hmac_result(body, headers, candidates, expected, failure)
+        except WebhookSignatureError:
+            raise failure from None
+
+
+def _hmac_result(body, headers, secrets, expected, vaultody_signature_error):
+    """X-Signature, then expected_webhook_ids against the body, as the result of verify_webhook_delivery."""
+    secret_index = _check_hmac(body, headers, secrets)
+    if expected is not None:
+        payload = _body_object(body)
+        if payload is None or not isinstance(payload.get("webhookId"), str) or payload["webhookId"] not in expected:
+            raise _fail("wrong_webhook", "the delivery body names no webhookId of expected_webhook_ids", "hmac")
+    return WebhookDeliveryVerification(
+        valid=True, scheme="hmac", secret_index=secret_index, vaultody_signature_error=vaultody_signature_error
+    )
 
 
 __all__ = [

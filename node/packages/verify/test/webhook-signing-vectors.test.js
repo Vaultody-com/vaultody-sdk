@@ -136,7 +136,7 @@ describe('the Vaultody signature: what the vectors do not cover', () => {
 
     it('returns which signature passed, with the certificate chain', () => {
         assert.deepEqual(verifyWebhookDelivery(bodyOf(VALID), VALID.verify.headers, optionsOf(VALID)), {
-            valid: true, scheme: 'vaultody', secretIndex: null, ...VALID.expected.result,
+            valid: true, scheme: 'vaultody', secretIndex: null, ...VALID.expected.result, vaultodySignatureError: null,
         });
     });
 
@@ -159,14 +159,47 @@ describe('the Vaultody signature: what the vectors do not cover', () => {
         }
     });
 
-    it('mode "either": X-Vaultody-* headers that fail are final, even next to a valid X-Signature', () => {
+    it('mode "either": a Vaultody signature that fails falls back to a valid X-Signature, and says why', () => {
+        for (const name of ['stale_too_old', 'pod_cert_expired', 'unknown_root', 'version_2', 'tampered_signature', 'wrong_webhook']) {
+            const vector = caseNamed(name);
+            const body = bodyOf(vector);
+            const headers = { ...vector.verify.headers, 'X-Signature': hmacOf(body) };
+            const options = optionsOf(vector, { mode: 'either', secrets: ['other secret', SECRET] });
+            if (name === 'wrong_webhook') {
+                // expectedWebhookIds holds for X-Signature too, so the Vaultody failure is the one reported.
+                assert.throws(() => verifyWebhookDelivery(body, headers, options), { reason: 'wrong_webhook', scheme: 'vaultody' });
+                continue;
+            }
+            const result = verifyWebhookDelivery(body, headers, options);
+            assert.equal(result.scheme, 'hmac', name);
+            assert.equal(result.secretIndex, 1, name);
+            assert.ok(result.vaultodySignatureError instanceof WebhookSignatureError, name);
+            assert.equal(result.vaultodySignatureError.reason, vector.expected.reason, name);
+            assert.equal(result.vaultodySignatureError.scheme, 'vaultody', name);
+            assert.equal(typeof result.vaultodySignatureError.detail, 'string', name);
+        }
+        // One header left over is enough to be judged by the Vaultody signature first.
+        const body = bodyOf(VALID);
+        const one = { 'X-Signature': hmacOf(body), 'X-Vaultody-Webhook-Id': VALID.signed.webhookId };
+        assert.equal(verifyWebhookDelivery(body, one, { secrets: SECRET }).vaultodySignatureError.reason, 'missing');
+    });
+
+    it('mode "either": when X-Signature fails too, the Vaultody failure is thrown', () => {
+        const stale = caseNamed('stale_too_old');
+        const body = bodyOf(stale);
+        const options = optionsOf(stale, { mode: 'either', secrets: SECRET });
+        for (const headers of [stale.verify.headers, { ...stale.verify.headers, 'X-Signature': hmacOf(`${body} `) }, { ...stale.verify.headers, 'X-Signature': 'x' }]) {
+            assert.throws(() => verifyWebhookDelivery(body, headers, options), { reason: 'stale', scheme: 'vaultody' });
+        }
+    });
+
+    it('mode "vaultody" stays strict: no fallback, with or without a secret', () => {
         const stale = caseNamed('stale_too_old');
         const body = bodyOf(stale);
         const headers = { ...stale.verify.headers, 'X-Signature': hmacOf(body) };
-        assert.throws(() => verifyWebhookDelivery(body, headers, optionsOf(stale, { mode: 'either', secrets: SECRET })), { reason: 'stale', scheme: 'vaultody' });
-        // One header left over is enough to be judged by the Vaultody signature.
-        const one = { 'X-Signature': hmacOf(body), 'X-Vaultody-Webhook-Id': VALID.signed.webhookId };
-        assert.throws(() => verifyWebhookDelivery(body, one, optionsOf(stale, { mode: 'either', secrets: SECRET })), { reason: 'missing', scheme: 'vaultody' });
+        for (const extra of [{ mode: 'vaultody', secrets: SECRET }, { mode: undefined }]) {
+            assert.throws(() => verifyWebhookDelivery(body, headers, optionsOf(stale, extra)), { reason: 'stale', scheme: 'vaultody' });
+        }
     });
 
     it('mode "either": a delivery without any X-Vaultody-* header is judged by X-Signature, and needs no root', () => {
@@ -175,6 +208,7 @@ describe('the Vaultody signature: what the vectors do not cover', () => {
         const options = { mode: 'either', secrets: ['other secret', SECRET], roots: { current: '', next: '' } };
         assert.deepEqual(verifyWebhookDelivery(body, headers, options), {
             valid: true, scheme: 'hmac', secretIndex: 1, webhookId: null, idempotencyKey: null, timestamp: null, rootId: null, webhookKeyId: null, podKeyId: null,
+            vaultodySignatureError: null,
         });
         assert.throws(() => verifyWebhookDelivery(`${body} `, headers, options), { reason: 'mismatch', scheme: 'hmac' });
         assert.throws(() => verifyWebhookDelivery(body, {}, options), { reason: 'missing', scheme: 'hmac' });

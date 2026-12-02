@@ -163,17 +163,45 @@ def test_body_must_be_utf8_json_object_even_when_signed():
         assert _verdict(lambda: verify_webhook_delivery(body, _signed(body), **_options(VALID))) == {"valid": False, "reason": "invalid"}
 
 
-def test_either_vaultody_headers_that_fail_are_final():
+@pytest.mark.parametrize("name", ["stale_too_old", "pod_cert_expired", "unknown_root", "version_2", "tampered_signature"])
+def test_either_falls_back_to_a_valid_x_signature_and_says_why(name):
+    vector = _case(name)
+    body = _body(vector)
+    headers = dict(vector["verify"]["headers"], **{"X-Signature": _hmac(body)})
+    result = verify_webhook_delivery(body, headers, **_options(vector, mode="either", secrets=["other secret", SECRET]))
+    assert (result.scheme, result.secret_index, result.timestamp) == ("hmac", 1, None)
+    failure = result.vaultody_signature_error
+    assert isinstance(failure, WebhookSignatureError)
+    assert (failure.reason, failure.scheme) == (vector["expected"]["reason"], "vaultody") and failure.detail
+
+
+def test_either_reports_the_vaultody_failure_when_x_signature_fails_too():
+    stale = _case("stale_too_old")
+    body = _body(stale)
+    options = _options(stale, mode="either", secrets=SECRET)
+    for extra in ({}, {"X-Signature": _hmac(body + b" ")}, {"X-Signature": "x"}):
+        with pytest.raises(WebhookSignatureError) as raised:
+            verify_webhook_delivery(body, dict(stale["verify"]["headers"], **extra), **options)
+        assert (raised.value.reason, raised.value.scheme) == ("stale", "vaultody")
+    # expected_webhook_ids holds for X-Signature too, so a delivery for another webhook stays refused.
+    wrong = _case("wrong_webhook")
+    headers = dict(wrong["verify"]["headers"], **{"X-Signature": _hmac(_body(wrong))})
+    with pytest.raises(WebhookSignatureError) as raised:
+        verify_webhook_delivery(_body(wrong), headers, **_options(wrong, mode="either", secrets=SECRET))
+    assert (raised.value.reason, raised.value.scheme) == ("wrong_webhook", "vaultody")
+    # One header left over is enough to be judged by the Vaultody signature first.
+    result = verify_webhook_delivery(body, {"X-Signature": _hmac(body), "X-Vaultody-Webhook-Id": "x"}, secrets=SECRET)
+    assert result.vaultody_signature_error.reason == "missing"
+
+
+def test_vaultody_mode_stays_strict():
     stale = _case("stale_too_old")
     body = _body(stale)
     headers = dict(stale["verify"]["headers"], **{"X-Signature": _hmac(body)})
-    with pytest.raises(WebhookSignatureError) as raised:
-        verify_webhook_delivery(body, headers, **_options(stale, mode="either", secrets=SECRET))
-    assert (raised.value.reason, raised.value.scheme) == ("stale", "vaultody")
-    # One header left over is enough to be judged by the Vaultody signature.
-    with pytest.raises(WebhookSignatureError) as raised:
-        verify_webhook_delivery(body, {"X-Signature": _hmac(body), "X-Vaultody-Webhook-Id": "x"}, secrets=SECRET)
-    assert (raised.value.reason, raised.value.scheme) == ("missing", "vaultody")
+    for extra in ({"secrets": SECRET}, {}):
+        with pytest.raises(WebhookSignatureError) as raised:
+            verify_webhook_delivery(body, headers, **_options(stale, **extra))
+        assert (raised.value.reason, raised.value.scheme) == ("stale", "vaultody")
 
 
 def test_either_without_vaultody_headers_is_x_signature_and_needs_no_root():

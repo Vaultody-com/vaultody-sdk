@@ -27,6 +27,7 @@ describe('test-vectors/webhook-v1.json through the webhook helper', () => {
                 assert.equal(event.secretIndex, vector.expected.secretIndex);
                 assert.equal(event.scheme, 'hmac');
                 assert.equal(event.timestamp, null);
+                assert.equal(event.vaultodySignatureError, null);
                 const parsed = JSON.parse(body.toString('utf8'));
                 assert.equal(event.event, parsed.data.event);
                 assert.equal(event.idempotencyKey, parsed.idempotencyKey === undefined ? null : parsed.idempotencyKey);
@@ -90,6 +91,38 @@ describe('test-vectors/webhook-signing-v1.json through the webhook helper', () =
         // "hmac" ignores the X-Vaultody-* headers
         const signed = { ...vector.verify.headers, 'X-Signature': sign(body, SECRET) };
         assert.equal(client(SECRET).webhooks.verify(body, signed, undefined, { mode: 'hmac' }).scheme, 'hmac');
+    });
+
+    it('mode "either": a Vaultody signature that fails is warned about and the delivery accepted by a valid X-Signature', () => {
+        const vector = SIGNING.cases.find(candidate => candidate.name === 'stale_too_old');
+        const body = Buffer.from(vector.verify.bodyBase64, 'base64');
+        const options = { now: vector.verify.now };
+        const roots = vector.verify.pinnedRoots.map(rootPem);
+        const warnings = [];
+        const withLogger = secrets => client(secrets, { roots, logger: { warn: message => warnings.push(message) } });
+
+        const event = withLogger(SECRET).webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, SECRET) }, undefined, options);
+        assert.equal(event.scheme, 'hmac');
+        assert.equal(event.secretIndex, 0);
+        assert.equal(event.timestamp, null);
+        assert.ok(event.vaultodySignatureError instanceof WebhookSignatureError);
+        assert.equal(event.vaultodySignatureError.reason, 'stale');
+        assert.equal(event.vaultodySignatureError.scheme, 'vaultody');
+        assert.equal(warnings.length, 1);
+        assert.match(warnings[0], new RegExp(`^Vaultody webhook delivery ${event.webhookId}/${event.idempotencyKey} accepted by X-Signature: its Vaultody signature failed \\(stale: `));
+
+        // X-Signature wrong too: refused with the Vaultody reason. No secret ("vaultody"): refused, no fallback.
+        warnings.length = 0;
+        assert.throws(() => withLogger(SECRET).webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, 'another secret') }, undefined, options),
+            error => error instanceof WebhookSignatureError && error.reason === 'stale' && error.scheme === 'vaultody');
+        assert.throws(() => withLogger().webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, SECRET) }, undefined, options),
+            error => error instanceof WebhookSignatureError && error.reason === 'stale' && error.scheme === 'vaultody');
+        assert.throws(() => withLogger(SECRET).webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, SECRET) }, undefined, { ...options, mode: 'vaultody' }),
+            error => error instanceof WebhookSignatureError && error.reason === 'stale');
+        assert.deepEqual(warnings, []);
+        // A valid Vaultody signature has none.
+        const valid = SIGNING.cases.find(candidate => candidate.name === 'valid_current_root');
+        assert.equal(client(SECRET, { roots }).webhooks.verify(Buffer.from(valid.verify.bodyBase64, 'base64'), valid.verify.headers, undefined, { now: valid.verify.now }).vaultodySignatureError, null);
     });
 
     it('setup errors are ConfigurationErrors with a code', () => {

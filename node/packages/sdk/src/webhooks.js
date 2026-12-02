@@ -8,7 +8,11 @@
  * needs no secret: a key certified through the same root as API responses signs the time of the attempt, the webhook
  * id, the idempotency key and a hash of the body (test-vectors/webhook-signing-v1.json). The mode says which one counts:
  *  - 'either' (the default when secrets are given): the Vaultody signature when the delivery carries any of its
- *    headers, and then a failure is final; X-Signature when it carries none;
+ *    headers; if it fails there but X-Signature verifies, the delivery is accepted as 'hmac', with
+ *    vaultodySignatureError and one warning saying why (if X-Signature fails too, the Vaultody failure is thrown).
+ *    Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone would not, while
+ *    a clock that is off or an ended certificate does not make you miss deliveries. X-Signature when the delivery
+ *    carries none of those headers;
  *  - 'vaultody' (the default without secrets): the Vaultody signature only;
  *  - 'hmac': X-Signature only.
  *
@@ -50,6 +54,8 @@ const OPTIONS = new Set(['mode', 'roots', 'now', 'toleranceSeconds', 'expectedWe
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const stringOrNull = value => (typeof value === 'string' ? value : null);
+// What the client does with a warning when it has no logger.
+const DEFAULT_WARN = message => process.emitWarning(message, 'VaultodyWarning');
 
 function readSecrets(secrets) {
     if (secrets === undefined || secrets === null) {
@@ -103,17 +109,25 @@ function readOptions(options) {
  *        (wrong_webhook)
  * @returns {{ event: string, known: boolean, item: Object|null, idempotencyKey: string|null, webhookId: string|null,
  *            walletId: string|null, apiVersion: string|null, inclusion: *, scheme: 'vaultody'|'hmac',
- *            timestamp: number|null, secretIndex: number|null, body: Object }}
+ *            timestamp: number|null, secretIndex: number|null, vaultodySignatureError: WebhookSignatureError|null,
+ *            body: Object }}
  *          item is data.item; inclusion is data.inclusion when the event carries one (where the transaction sits in the
  *          chain); scheme is the signature that passed; timestamp is when this attempt was signed (the Vaultody
- *          signature), secretIndex the secret that matched (X-Signature); body is the whole parsed delivery, unknown
- *          fields included
+ *          signature), secretIndex the secret that matched (X-Signature); vaultodySignatureError why the Vaultody
+ *          signature failed when mode 'either' accepted the delivery by X-Signature instead (also logged as a
+ *          warning, through process.emitWarning; the client uses its logger); body is the whole parsed delivery,
+ *          unknown fields included
  * @throws {WebhookSignatureError} the delivery fails its check (`reason`, `scheme`): treat the body as untrusted
  * @throws {WebhookPayloadError} it verified but is not a JSON object with data.event
  * @throws {ConfigurationError} invalid_webhook_secret (no usable secret where the mode needs one), invalid_option (a
  *         malformed root), no_root_keys (a delivery with the Vaultody signature and no root to check it)
  */
 function verifyWebhook(rawBody, headers, secrets, options) {
+    return verifyWebhookWarning(DEFAULT_WARN, rawBody, headers, secrets, options);
+}
+
+/** verifyWebhook, with `warn(message)` for the warning of a Vaultody signature that failed in mode 'either'. */
+function verifyWebhookWarning(warn, rawBody, headers, secrets, options) {
     const list = readSecrets(secrets);
     const settings = readOptions(options);
     if (list === null && (settings.mode === 'either' || settings.mode === 'hmac')) {
@@ -144,6 +158,17 @@ function verifyWebhook(rawBody, headers, secrets, options) {
     if (!isObject(data) || typeof data.event !== 'string' || data.event === '') {
         throw new WebhookPayloadError('the webhook delivery verified, but it has no data.event');
     }
+    let vaultodySignatureError = null;
+    if (verdict.vaultodySignatureError) {
+        const failure = verdict.vaultodySignatureError;
+        vaultodySignatureError = new WebhookSignatureError(failure.reason, `the Vaultody signature failed (${failure.reason}): ${failure.detail}`, 'vaultody');
+        try {
+            warn(`Vaultody webhook delivery ${stringOrNull(body.webhookId) || '?'}/${stringOrNull(body.idempotencyKey) || '?'} accepted by X-Signature: `
+                + `its Vaultody signature failed (${failure.reason}: ${failure.detail}). Mode "vaultody" refuses such deliveries.`);
+        } catch (e) {
+            // a logger must not break a call
+        }
+    }
 
     return {
         event: data.event,
@@ -157,6 +182,7 @@ function verifyWebhook(rawBody, headers, secrets, options) {
         scheme: verdict.scheme,
         timestamp: verdict.timestamp,
         secretIndex: verdict.secretIndex,
+        vaultodySignatureError,
         body,
     };
 }
@@ -164,4 +190,5 @@ function verifyWebhook(rawBody, headers, secrets, options) {
 module.exports = {
     WEBHOOK_EVENTS,
     verifyWebhook,
+    verifyWebhookWarning,
 };

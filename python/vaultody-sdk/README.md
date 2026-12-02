@@ -242,8 +242,14 @@ production root unless you set them); the module function against the embedded r
 (`webhook-v1.json`) is an HMAC with the webhook's signing secret; several secrets cover a rotation.
 
 - `mode="either"` (the default when secrets are given): a delivery that carries any `X-Vaultody-*` header is judged by
-  the Vaultody signature alone, and a failure there is final; one with none of them by `X-Signature`.
-  `mode="vaultody"` (the default without secrets): the Vaultody signature only. `mode="hmac"`: `X-Signature` only.
+  the Vaultody signature first. If that fails but `X-Signature` verifies, the delivery is accepted as `"hmac"`, with
+  `event.vaultody_signature_error` (the `WebhookSignatureError` the Vaultody signature failed with) and one warning on
+  the `vaultody_sdk` logger; if `X-Signature` fails too, the Vaultody failure is raised. A delivery with none of those
+  headers is judged by `X-Signature`. `mode="vaultody"` (the default without secrets): the Vaultody signature only,
+  never a fallback. `mode="hmac"`: `X-Signature` only.
+- Why `either` falls back: with the secret a delivery can be signed anyway, so the fallback accepts nothing the secret
+  alone would not, while a receiver's clock that is off or an ended certificate on Vaultody's side does not make it miss
+  deliveries. Use `mode="vaultody"` to accept the Vaultody signature only.
 - `tolerance_seconds` (300): a delivery signed further from your clock is refused (`stale`). `expected_webhook_ids`:
   refuse a delivery for a webhook that is not yours (`wrong_webhook`). Also `roots` and `now`.
 - `event.scheme` is the signature that passed: `"vaultody"` (with `event.timestamp`, when this attempt was signed) or

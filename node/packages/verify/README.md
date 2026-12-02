@@ -231,16 +231,21 @@ app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
 
 | Option | Default | |
 |---|---|---|
-| `mode` | `'either'` with `secrets`, `'vaultody'` without | `'either'`: a delivery that carries any `X-Vaultody-*` header is judged by the Vaultody signature alone (a failure is final, with no fallback to `X-Signature`); one with none of them by `X-Signature`. `'vaultody'`: the Vaultody signature only. `'hmac'`: `X-Signature` only |
+| `mode` | `'either'` with `secrets`, `'vaultody'` without | `'either'`: a delivery that carries any `X-Vaultody-*` header is judged by the Vaultody signature first; if that fails but `X-Signature` verifies, it is accepted as `'hmac'` with `vaultodySignatureError`, and if `X-Signature` fails too the Vaultody failure is thrown; one with none of those headers by `X-Signature`. `'vaultody'`: the Vaultody signature only, never a fallback. `'hmac'`: `X-Signature` only |
 | `secrets` | none | the webhook signing secret for `X-Signature`, or several during a rotation; `either` and `hmac` need it |
 | `roots` | the embedded roots | the root keys to trust, as `verifyResponse` takes them (test environments) |
 | `toleranceSeconds` | `300` | how far the signing time may be from your clock |
 | `expectedWebhookIds` | none | your webhook ids: a delivery for another webhook is refused (`wrong_webhook`) |
 | `now` | the clock | Unix seconds or a `Date`, for tests |
 
-It returns `{ valid: true, scheme, secretIndex, webhookId, idempotencyKey, timestamp, rootId, webhookKeyId, podKeyId }`:
-for `scheme: 'hmac'` only `secretIndex` (the secret that matched) is set, for `'vaultody'` all but `secretIndex`. A
-failure throws `WebhookSignatureError` with `scheme` (the signature judged) and `reason`:
+It returns `{ valid: true, scheme, secretIndex, webhookId, idempotencyKey, timestamp, rootId, webhookKeyId, podKeyId,
+vaultodySignatureError }`: for `scheme: 'hmac'` `secretIndex` (the secret that matched) is set, and
+`vaultodySignatureError` (the `WebhookSignatureError` the Vaultody signature failed with) when `either` fell back; for
+`'vaultody'` all but those two. Log a fallback: it means your clock is off, or a certificate on Vaultody's side ended.
+Why `either` falls back at all: with the secret a delivery can be signed anyway, so the fallback accepts nothing the
+secret alone would not, while a receiver's clock that is off or an ended certificate on Vaultody's side does not make it
+miss deliveries. Pass `mode: 'vaultody'` to accept the Vaultody signature only. A failure throws `WebhookSignatureError`
+with `scheme` (the signature judged), `reason` and `detail`:
 
 | `reason` | |
 |---|---|

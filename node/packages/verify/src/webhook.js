@@ -17,8 +17,11 @@
  *
  * verifyWebhookDelivery takes a mode:
  *  - `either` (the default when secrets are given): a delivery that carries any X-Vaultody-* header is judged by the
- *    Vaultody signature alone, and a failure there is final (no fallback to X-Signature); a delivery with none of
- *    those headers is judged by X-Signature;
+ *    Vaultody signature first. When that fails, X-Signature is checked: if it verifies, the delivery is accepted as
+ *    `hmac` and the result's vaultodySignatureError says why the Vaultody signature failed; if not, the Vaultody
+ *    failure is thrown. Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone
+ *    would not, while a clock that is off or an ended certificate does not make a receiver miss deliveries. A
+ *    delivery with none of those headers is judged by X-Signature;
  *  - `vaultody` (the default when no secret is given): the Vaultody signature only;
  *  - `hmac`: X-Signature only.
  *
@@ -134,7 +137,7 @@ const WEBHOOK_REASONS = Object.freeze({
 /**
  * Thrown when a delivery's signature does not check out. Treat the body as untrusted. `reason` is one of
  * WEBHOOK_REASONS; `scheme` says which signature was judged: 'vaultody' (the X-Vaultody-* headers) or 'hmac'
- * (X-Signature). The message adds detail for logs but is not meant to be matched on.
+ * (X-Signature). The message and `detail` say more, for logs, but are not meant to be matched on.
  */
 class WebhookSignatureError extends Error {
     constructor(reason, detail, scheme = 'hmac') {
@@ -142,6 +145,7 @@ class WebhookSignatureError extends Error {
         this.name = 'WebhookSignatureError';
         this.reason = reason;
         this.scheme = scheme;
+        this.detail = detail;
     }
 }
 
@@ -495,8 +499,11 @@ function checkVaultodySignature(body, headers, settings) {
  *        webhook is refused (wrong_webhook)
  * @returns {{ valid: true, scheme: 'vaultody'|'hmac', secretIndex: number|null, webhookId: string|null,
  *            idempotencyKey: string|null, timestamp: number|null, rootId: string|null, webhookKeyId: string|null,
- *            podKeyId: string|null }} for 'hmac' only secretIndex is set; for 'vaultody' everything but secretIndex
- * @throws {WebhookSignatureError} the delivery fails verification; `scheme` says which signature was judged
+ *            podKeyId: string|null, vaultodySignatureError: WebhookSignatureError|null }} for 'hmac' secretIndex is
+ *          set, and vaultodySignatureError when mode 'either' fell back from a Vaultody signature that failed; for
+ *          'vaultody' everything but those two
+ * @throws {WebhookSignatureError} the delivery fails verification; `scheme` says which signature was judged (in mode
+ *         'either', the Vaultody signature's failure when X-Signature does not verify either)
  * @throws {ConfigurationError} no usable secret where the mode needs one, a malformed root, or a delivery with the
  *         Vaultody signature and no root keys
  */
@@ -506,20 +513,53 @@ function verifyWebhookDelivery(rawBody, headers, options) {
     requireHeaders(headers);
 
     if (settings.mode === 'hmac' || (settings.mode === 'either' && !carriesVaultodySignature(headers))) {
-        const secretIndex = checkHmac(body, headers, settings.secrets);
-        if (settings.expectedWebhookIds) {
-            const parsed = parseBodyObject(body);
-            if (!parsed || !settings.expectedWebhookIds.includes(parsed.webhookId)) {
-                throw hmacError(WEBHOOK_REASONS.WRONG_WEBHOOK, 'the delivery body names no webhookId of expectedWebhookIds');
-            }
-        }
-
-        return {
-            valid: true, scheme: 'hmac', secretIndex, webhookId: null, idempotencyKey: null, timestamp: null, rootId: null, webhookKeyId: null, podKeyId: null,
-        };
+        return hmacResult(body, headers, settings, null);
     }
 
-    return { valid: true, scheme: 'vaultody', secretIndex: null, ...checkVaultodySignature(body, headers, settings) };
+    let signed;
+    try {
+        signed = checkVaultodySignature(body, headers, settings);
+    } catch (error) {
+        if (settings.mode !== 'either' || !(error instanceof WebhookSignatureError)) {
+            throw error;
+        }
+        // Mode "either": the secret can sign X-Signature anyway, so a delivery it verifies is accepted, with the reason
+        // the Vaultody signature failed. When X-Signature fails too, the Vaultody failure is the one reported.
+        try {
+            return hmacResult(body, headers, settings, error);
+        } catch (hmacFailure) {
+            if (hmacFailure instanceof WebhookSignatureError) {
+                throw error;
+            }
+            throw hmacFailure;
+        }
+    }
+
+    return { valid: true, scheme: 'vaultody', secretIndex: null, ...signed, vaultodySignatureError: null };
+}
+
+/** X-Signature, then expectedWebhookIds against the body, as the result of verifyWebhookDelivery. */
+function hmacResult(body, headers, settings, vaultodySignatureError) {
+    const secretIndex = checkHmac(body, headers, settings.secrets);
+    if (settings.expectedWebhookIds) {
+        const parsed = parseBodyObject(body);
+        if (!parsed || !settings.expectedWebhookIds.includes(parsed.webhookId)) {
+            throw hmacError(WEBHOOK_REASONS.WRONG_WEBHOOK, 'the delivery body names no webhookId of expectedWebhookIds');
+        }
+    }
+
+    return {
+        valid: true,
+        scheme: 'hmac',
+        secretIndex,
+        webhookId: null,
+        idempotencyKey: null,
+        timestamp: null,
+        rootId: null,
+        webhookKeyId: null,
+        podKeyId: null,
+        vaultodySignatureError,
+    };
 }
 
 // Plain names only, so Node's ESM loader finds every one.

@@ -20,6 +20,7 @@ from vaultody_sdk import (
     ParameterError,
     ResponseMeta,
     Vaultody,
+    WebhookSignatureError,
     models,
     webhooks,
 )
@@ -91,6 +92,7 @@ def webhook_delivery(raw_body: bytes, headers: Dict[str, str]) -> None:
     assert_type(event.scheme, str)
     assert_type(event.timestamp, int | None)
     assert_type(event.secret_index, int | None)
+    assert_type(event.vaultody_signature_error, WebhookSignatureError | None)
     with Vaultody("key", "secret", "passphrase") as vaultody:
         event = vaultody.webhooks.verify(raw_body, headers, ["new secret", "old secret"], mode="either")
         assert_type(event.webhook_id, str | None)

@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 
 import httpx
 import pytest
@@ -223,7 +224,7 @@ def test_webhook(kind, vector):
         if vector["expected"]["valid"]:
             event = client.webhooks.verify(body, vector["headers"], vector["secrets"])
             assert event.secret_index == vector["expected"]["secretIndex"]
-            assert (event.scheme, event.timestamp) == ("hmac", None)
+            assert (event.scheme, event.timestamp, event.vaultody_signature_error) == ("hmac", None, None)
             payload = json.loads(body)
             assert isinstance(event, OutgoingTransactionEvent) and event.known
             assert event.event == payload["data"]["event"]
@@ -288,6 +289,35 @@ def test_webhook_signing_roots_and_modes():
     assert vaultody_sdk.webhooks.verify(body, hmac_headers, "TEST-secret", mode="hmac").scheme == "hmac"
     with pytest.raises(vaultody_verify.ConfigurationError):
         vaultody_sdk.webhooks.verify(body, headers, mode="hmac")
+
+
+def test_webhook_signing_either_falls_back_to_x_signature(kind, caplog):
+    vector = next(case for case in WEBHOOK_SIGNING["cases"] if case["name"] == "stale_too_old")
+    verify = vector["verify"]
+    roots = [base64.b64decode(_SIGNING_ROOTS[name]["publicKeySpkiDerBase64"]) for name in verify["pinnedRoots"]]
+    client = make_client(kind, None, clock=FakeClock(), roots=roots)
+    body = base64.b64decode(verify["bodyBase64"])
+    signed = dict(verify["headers"], **{"X-Signature": hmac.new(b"TEST-secret", body, hashlib.sha256).hexdigest()})
+    try:
+        with caplog.at_level(logging.WARNING, logger="vaultody_sdk"):
+            event = client.webhooks.verify(body, signed, ["other", "TEST-secret"], now=verify["now"])
+        assert (event.scheme, event.secret_index, event.timestamp) == ("hmac", 1, None)
+        failure = event.vaultody_signature_error
+        assert isinstance(failure, vaultody_sdk.WebhookSignatureError) and (failure.reason, failure.scheme) == ("stale", "vaultody")
+        warnings = [record.getMessage() for record in caplog.records if record.name == "vaultody_sdk"]
+        assert len(warnings) == 1
+        assert warnings[0].startswith(
+            "Vaultody webhook delivery {}/{} accepted by X-Signature: its Vaultody signature failed (stale: ".format(event.webhook_id, event.idempotency_key)
+        )
+        caplog.clear()
+        # X-Signature wrong too: the Vaultody reason. No secret, or mode "vaultody": no fallback.
+        for secrets, mode in (("another secret", None), (None, None), ("TEST-secret", "vaultody")):
+            with pytest.raises(WebhookSignatureError) as raised:
+                client.webhooks.verify(body, signed, secrets, mode=mode, now=verify["now"])
+            assert (raised.value.reason, raised.value.scheme) == ("stale", "vaultody")
+        assert not [record for record in caplog.records if record.name == "vaultody_sdk"]
+    finally:
+        run(kind, client, lambda api: _noop())
 
 
 def test_webhook_signing_client_without_roots(kind):
