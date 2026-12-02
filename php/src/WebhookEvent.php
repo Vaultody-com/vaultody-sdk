@@ -8,12 +8,17 @@ namespace Vaultody\Sdk;
  * One verified webhook delivery. $event is data.event; an event this SDK version does not know is still
  * returned (isKnown() false), never refused, so a new event type does not break a receiver.
  *
- * The signature scheme has no timestamp, and Vaultody may deliver the same event more than once, so a valid
- * signature does not prove a delivery is new. Before acting on an event, check whether it was acted on already,
- * keyed on what the event is about, as the docs' Webhook Notifications page says: outgoing transaction events
- * $item['requestId'] and $event; incoming ones $item['transactionId'], $item['address'], $event and
- * $item['currentConfirmations'] ($item['parentTransactionId'] and $item['operationId'] in place of
- * transactionId for an internal transfer). The SDK stores nothing.
+ * $scheme is the signature that passed: 'vaultody' (the X-Vaultody-* headers; $timestamp is when this attempt was
+ * signed) or 'hmac' (X-Signature; $secretIndex is the configured secret that matched).
+ *
+ * Neither signature proves that a delivery is new: Vaultody retries a delivery that failed and may deliver the same
+ * event more than once. The Vaultody signature refuses a delivery signed more than the tolerance (5 minutes) ago, so
+ * keep the ($webhookId, $idempotencyKey) of each delivery you acted on for that long and skip a repeat; record it
+ * only after acting, so a delivery that failed is still taken when it comes again. Before acting on an event, also
+ * check whether it was acted on already, keyed on what the event is about, as the docs' Webhook Notifications page
+ * says: outgoing transaction events $item['requestId'] and $event; incoming ones $item['transactionId'],
+ * $item['address'], $event and $item['currentConfirmations'] ($item['parentTransactionId'] and $item['operationId']
+ * in place of transactionId for an internal transfer). The SDK stores nothing.
  */
 final class WebhookEvent
 {
@@ -50,8 +55,12 @@ final class WebhookEvent
         public readonly ?string $walletId,
         public readonly ?string $apiVersion,
         public readonly array $payload,
-        /** the index of the configured secret that matched, during a rotation */
-        public readonly int $secretIndex = 0,
+        /** the index of the configured secret that matched, during a rotation; null when the Vaultody signature passed */
+        public readonly ?int $secretIndex = 0,
+        /** the signature that passed: 'vaultody' or 'hmac' */
+        public readonly string $scheme = 'hmac',
+        /** when this delivery attempt was signed (Unix seconds), for the Vaultody signature; null for X-Signature */
+        public readonly ?int $timestamp = null,
     ) {
     }
 

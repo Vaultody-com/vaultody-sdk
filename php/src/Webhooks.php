@@ -8,32 +8,81 @@ use Vaultody\Sdk\Exception\ConfigurationError;
 use Vaultody\Sdk\Exception\WebhookPayloadError;
 use Vaultody\Sdk\Exception\WebhookSignatureError;
 use Vaultody\Sdk\Verify\ConfigurationError as VerifyConfigurationError;
+use Vaultody\Sdk\Verify\Root;
+use Vaultody\Sdk\Verify\Roots;
 use Vaultody\Sdk\Verify\Webhook;
 use Vaultody\Sdk\Verify\WebhookSignatureError as VerifyWebhookSignatureError;
 
 /**
- * Verifying webhook deliveries: X-Signature first, over the raw body, then the body is parsed.
+ * Verifying webhook deliveries: the signature first, over the raw body, then the body is parsed.
  *
  *   $event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), $secret);
+ *   $event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders());   // the Vaultody signature only
+ *
+ * Vaultody signs each delivery in two ways (Verify\Webhook says how): X-Signature, an HMAC with the webhook's signing
+ * secret (test-vectors/webhook-v1.json), and the Vaultody signature, the X-Vaultody-* headers, which needs no secret: a
+ * key certified through the same root as API responses signs the time of the attempt, the webhook id, the idempotency
+ * key and a hash of the body (test-vectors/webhook-signing-v1.json). The mode option says which one counts:
+ *  - 'either' (the default when secrets are given): the Vaultody signature when the delivery carries any of its
+ *    headers, and then a failure is final; X-Signature when it carries none;
+ *  - 'vaultody' (the default without secrets): the Vaultody signature only;
+ *  - 'hmac': X-Signature only.
  */
 final class Webhooks
 {
     /**
+     * @param list<Root>|null $roots the roots the Vaultody signature is checked against: the client's roots option, or
+     *        null for the ones this build embeds
+     */
+    public function __construct(private readonly ?array $roots = null)
+    {
+    }
+
+    /**
      * @param string $rawBody the body exactly as received, never a decoded array
-     * @param array<array-key, mixed> $headers the request headers (X-Signature in any case)
-     * @param string|list<string> $secrets the signing secret, or the secrets accepted during a rotation
-     * @throws WebhookSignatureError the signature is missing, malformed or wrong; do not act on the body
-     * @throws ConfigurationError no usable secret
+     * @param array<array-key, mixed> $headers the request headers (names in any case)
+     * @param string|list<string>|null $secrets the webhook's signing secret for X-Signature, or the secrets accepted
+     *        during a rotation; null to accept the Vaultody signature only
+     * @param array{mode?: string, roots?: mixed, now?: int|\DateTimeInterface|null, toleranceSeconds?: int, expectedWebhookIds?: string|list<string>} $options
+     *        mode: 'either' (the default with secrets), 'vaultody' (the default without) or 'hmac'. roots: the root
+     *        keys to trust instead of the client's (test environments). now: Unix seconds or a date. toleranceSeconds
+     *        (300): how far the delivery's signing time may be from this machine's clock. expectedWebhookIds: the ids
+     *        of your webhooks; a delivery for another one is refused (wrong_webhook).
+     * @throws WebhookSignatureError the delivery fails its check ($reason; $scheme says which signature was judged);
+     *         do not act on the body
+     * @throws ConfigurationError no usable secret where the mode needs one, a malformed root, or a delivery with the
+     *         Vaultody signature and no root to check it ($code no_root_keys)
      * @throws WebhookPayloadError a correctly signed body that is not a JSON object with data.event
      */
-    public function verify(mixed $rawBody, array $headers, #[\SensitiveParameter] string|array $secrets): WebhookEvent
+    public function verify(mixed $rawBody, array $headers, #[\SensitiveParameter] string|array|null $secrets = null, array $options = []): WebhookEvent
     {
+        if (array_key_exists('secrets', $options)) {
+            throw new \InvalidArgumentException('the secrets are the third argument of verify(), not an option');
+        }
+        // The secrets, the mode and the roots are read here, so what the verifier reports as a setup error later can
+        // only be a signed delivery with no root key to check it.
+        if ($secrets !== null) {
+            $list = is_array($secrets) ? $secrets : [$secrets];
+            if ($list === [] || !array_is_list($list) || array_filter($list, static fn (mixed $secret): bool => !is_string($secret) || $secret === '') !== []) {
+                throw new ConfigurationError('the webhook signing secret must be a non-empty string, or a non-empty list of them during a rotation');
+            }
+        }
+        $mode = $options['mode'] ?? null;
+        if ($secrets === null && ($mode === 'either' || $mode === 'hmac')) {
+            throw new ConfigurationError(sprintf('mode "%s" checks X-Signature: pass the webhook signing secret', $mode));
+        }
         try {
-            $verdict = Webhook::verifySignature($rawBody, $headers, $secrets);
-        } catch (VerifyWebhookSignatureError $error) {
-            throw new WebhookSignatureError($error->reason, $error->getMessage(), $error);
+            $roots = ($options['roots'] ?? null) === null ? $this->roots : Roots::parse($options['roots']);
         } catch (VerifyConfigurationError $error) {
             throw new ConfigurationError($error->getMessage(), 0, $error);
+        }
+
+        try {
+            $verdict = Webhook::verifyDelivery($rawBody, $headers, ['secrets' => $secrets, 'roots' => $roots] + $options);
+        } catch (VerifyWebhookSignatureError $error) {
+            throw new WebhookSignatureError($error->reason, $error->getMessage(), $error, $error->scheme);
+        } catch (VerifyConfigurationError $error) {
+            throw ConfigurationError::noRootKeys($error->getMessage() . ' Pass the root public keys in the roots option.', $error);
         }
 
         $payload = Json::decode((string) $rawBody);
@@ -53,6 +102,8 @@ final class Webhooks
             $text($payload->apiVersion ?? null),
             Json::toArray($payload),
             $verdict['secretIndex'],
+            $verdict['scheme'],
+            $verdict['timestamp'],
         );
     }
 }
