@@ -5,16 +5,20 @@
 - path-encoding-v1.json: the request line each client sends;
 - transport-errors-v1.json (Python rows): an httpx failure → TransportError.sent, and for a write the
   difference between "never sent" (resent) and "may have run" (RequestOutcomeUnknownError);
-- webhook-v1.json: client.webhooks.verify.
+- webhook-v1.json: client.webhooks.verify, X-Signature;
+- webhook-signing-v1.json: client.webhooks.verify, the Vaultody signature (X-Vaultody-*), against the client's roots.
 """
 
 import base64
+import hashlib
+import hmac
 import json
 
 import httpx
 import pytest
 
 import vaultody_sdk
+import vaultody_verify
 from vaultody_sdk import PaginationError, ParameterError, RequestOutcomeUnknownError, TransportError, WebhookPayloadError, errors
 from vaultody_sdk.webhooks import IncomingTransactionRevertedEvent, OutgoingTransactionEvent, UnknownWebhookEvent
 from vaultody_verify import WebhookSignatureError
@@ -28,6 +32,7 @@ PAGINATION = load("pagination-v1.json")
 PATHS = load("path-encoding-v1.json")
 TRANSPORT = load("transport-errors-v1.json")
 WEBHOOKS = load("webhook-v1.json")
+WEBHOOK_SIGNING = load("webhook-signing-v1.json")
 
 
 # Every answer here is unsigned: the clients have no response-signing roots (a release candidate before the API
@@ -218,6 +223,7 @@ def test_webhook(kind, vector):
         if vector["expected"]["valid"]:
             event = client.webhooks.verify(body, vector["headers"], vector["secrets"])
             assert event.secret_index == vector["expected"]["secretIndex"]
+            assert (event.scheme, event.timestamp) == ("hmac", None)
             payload = json.loads(body)
             assert isinstance(event, OutgoingTransactionEvent) and event.known
             assert event.event == payload["data"]["event"]
@@ -226,7 +232,71 @@ def test_webhook(kind, vector):
         else:
             with pytest.raises(WebhookSignatureError) as raised:
                 client.webhooks.verify(body, vector["headers"], vector["secrets"])
-            assert raised.value.reason == vector["expected"]["reason"]
+            assert (raised.value.reason, raised.value.scheme) == (vector["expected"]["reason"], "hmac")
+    finally:
+        run(kind, client, lambda api: _noop())
+
+
+# -- webhook-signing-v1.json ------------------------------------------------------------------------
+
+_SIGNING_ROOTS = WEBHOOK_SIGNING["keys"]["roots"]
+
+
+@pytest.mark.parametrize("vector", WEBHOOK_SIGNING["cases"], ids=ids(WEBHOOK_SIGNING["cases"]))
+def test_webhook_signing(kind, vector):
+    verify = vector["verify"]
+    # The client's roots: the pinned test roots of the case, as a test environment configures them.
+    roots = [base64.b64decode(_SIGNING_ROOTS[name]["publicKeySpkiDerBase64"]) for name in verify["pinnedRoots"]]
+    client = make_client(kind, None, clock=FakeClock(), roots=roots)
+    body = base64.b64decode(verify["bodyBase64"])
+    options = {"now": verify["now"], "expected_webhook_ids": verify.get("expectedWebhookIds")}
+    try:
+        if vector["expected"]["valid"]:
+            event = client.webhooks.verify(body, verify["headers"], **options)
+            expected = vector["expected"]["result"]
+            assert (event.scheme, event.timestamp, event.secret_index) == ("vaultody", expected["timestamp"], None)
+            assert (event.webhook_id, event.idempotency_key) == (expected["webhookId"], expected["idempotencyKey"])
+            assert event.event == json.loads(body)["data"]["event"]
+            # With a secret too (mode "either") the Vaultody signature still decides, as the delivery carries it.
+            assert client.webhooks.verify(body, verify["headers"], "TEST-secret", **options) == event
+        else:
+            for secrets in (None, "TEST-secret"):
+                with pytest.raises(WebhookSignatureError) as raised:
+                    client.webhooks.verify(body, verify["headers"], secrets, **options)
+                assert raised.value.reason == vector["expected"]["reason"]
+            assert raised.value.scheme == ("hmac" if vector["name"] == "missing_all" else "vaultody")
+    finally:
+        run(kind, client, lambda api: _noop())
+
+
+def test_webhook_signing_roots_and_modes():
+    vector = next(case for case in WEBHOOK_SIGNING["cases"] if case["name"] == "replay_after_30_minutes")
+    body = base64.b64decode(vector["verify"]["bodyBase64"])
+    headers = vector["verify"]["headers"]
+    now = vector["verify"]["now"]
+    current = [base64.b64decode(_SIGNING_ROOTS["current"]["publicKeySpkiDerBase64"])]
+    # The module function checks against the embedded production root, which never signed a test delivery.
+    with pytest.raises(WebhookSignatureError) as raised:
+        vaultody_sdk.webhooks.verify(body, headers, now=now, tolerance_seconds=1800)
+    assert (raised.value.reason, raised.value.scheme) == ("unknown_root", "vaultody")
+    with pytest.raises(WebhookSignatureError) as raised:
+        vaultody_sdk.webhooks.verify(body, headers, roots=current, now=now)
+    assert raised.value.reason == "stale"
+    assert vaultody_sdk.webhooks.verify(body, headers, roots=current, now=now, tolerance_seconds=1800).scheme == "vaultody"
+    # "hmac" ignores the X-Vaultody-* headers; without a secret it is a setup error
+    hmac_headers = dict(headers, **{"X-Signature": hmac.new(b"TEST-secret", body, hashlib.sha256).hexdigest()})
+    assert vaultody_sdk.webhooks.verify(body, hmac_headers, "TEST-secret", mode="hmac").scheme == "hmac"
+    with pytest.raises(vaultody_verify.ConfigurationError):
+        vaultody_sdk.webhooks.verify(body, headers, mode="hmac")
+
+
+def test_webhook_signing_client_without_roots(kind):
+    # A client whose roots option holds no key has no root to check a signed delivery with: a setup error.
+    vector = next(case for case in WEBHOOK_SIGNING["cases"] if case["name"] == "valid_current_root")
+    client = make_client(kind, None, clock=FakeClock(), roots=[])
+    try:
+        with pytest.raises(vaultody_verify.ConfigurationError):
+            client.webhooks.verify(base64.b64decode(vector["verify"]["bodyBase64"]), vector["verify"]["headers"], now=vector["verify"]["now"])
     finally:
         run(kind, client, lambda api: _noop())
 
@@ -236,15 +306,16 @@ async def _noop():
 
 
 def _signed(payload, secret="TEST-secret"):
-    import hashlib
-    import hmac
-
     body = json.dumps(payload).encode("utf-8")
     return body, {"X-Signature": hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()}
 
 
 def test_webhook_event_types():
     body, headers = _signed({"walletId": "w", "data": {"event": "INCOMING_TX_REVERTED", "item": {"inclusion": {"blockHeight": 7}}}})
+    # Without a secret only the Vaultody signature is accepted
+    with pytest.raises(WebhookSignatureError) as raised:
+        vaultody_sdk.webhooks.verify(body, headers)
+    assert (raised.value.reason, raised.value.scheme) == ("missing", "vaultody")
     event = vaultody_sdk.webhooks.verify(body, headers, ["other", "TEST-secret"])
     assert isinstance(event, IncomingTransactionRevertedEvent) and event.inclusion == {"blockHeight": 7} and event.secret_index == 1
     body, headers = _signed({"data": {"event": "SOMETHING_NEW", "item": {"x": 1}}})

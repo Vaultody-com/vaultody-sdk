@@ -21,6 +21,7 @@ from vaultody_sdk import (
     ResponseMeta,
     Vaultody,
     models,
+    webhooks,
 )
 
 
@@ -81,6 +82,19 @@ def sync_client() -> None:
         )
         vaultody.api_keys.list_api_key_signing_keys(limit=2)  # type: ignore[call-arg]
     Vaultody("key", "secret", "passphrase", require_address_paths="yes")  # type: ignore[arg-type]
+
+
+def webhook_delivery(raw_body: bytes, headers: Dict[str, str]) -> None:
+    # The Vaultody signature only (no secret), with the options a receiver sets; then with secrets ("either").
+    event = webhooks.verify(raw_body, headers, tolerance_seconds=300, expected_webhook_ids=["webhook-id"])
+    assert_type(event, webhooks.WebhookEvent)
+    assert_type(event.scheme, str)
+    assert_type(event.timestamp, int | None)
+    assert_type(event.secret_index, int | None)
+    with Vaultody("key", "secret", "passphrase") as vaultody:
+        event = vaultody.webhooks.verify(raw_body, headers, ["new secret", "old secret"], mode="either")
+        assert_type(event.webhook_id, str | None)
+    webhooks.verify(raw_body, headers, tolerance_seconds="300")  # type: ignore[arg-type]
 
 
 async def async_client() -> None:
