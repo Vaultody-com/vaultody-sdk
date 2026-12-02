@@ -146,7 +146,7 @@ class Respond(Exception):
 def vault_item(vault_id, vault_type="main", keys=None):
     item = {"id": vault_id, "name": "Vault " + vault_id[-2:], "type": vault_type, "backuped": True, "createdTimestamp": 1725458109}
     if keys is not None:
-        item["mpcKeys"] = [{"algorithm": algorithm, "xpub": xpub} for algorithm, xpub in keys.items() if xpub]
+        item["xpubs"] = [{"algorithm": algorithm, "xpub": xpub} for algorithm, xpub in keys.items() if xpub]
     return item
 
 

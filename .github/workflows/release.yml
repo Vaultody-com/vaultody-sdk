@@ -10,7 +10,8 @@ name: release
 #                   release notes, npm repository); a stable version also needs the production root, named
 #                   by the run, and no operation still pending.
 #   test            test.yml: every language's tests and vectors, the coverage check, the vector checks,
-#                   the type check, the pin-file interop.
+#                   the type check, the Python wheels installed as a client installs them, the pin-file
+#                   interop.
 #   secret-scan     secret-scan.yml: gitleaks over the whole history.
 #   build           scripts/release/pack.sh, check-packages.mjs --release, gitleaks over the unpacked
 #                   packages. No secret, no id-token.

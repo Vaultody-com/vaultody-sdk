@@ -41,7 +41,7 @@ const listed = ({ ECDSA = null, EDDSA: eddsa = null }, type = 'main') => ({
     id: VAULT,
     type,
     name: 'Vault',
-    mpcKeys: [...(ECDSA ? [{ algorithm: 'ECDSA', xpub: ECDSA }] : []), ...(eddsa ? [{ algorithm: 'EDDSA', xpub: eddsa }] : [])],
+    xpubs: [...(ECDSA ? [{ algorithm: 'ECDSA', xpub: ECDSA }] : []), ...(eddsa ? [{ algorithm: 'EDDSA', xpub: eddsa }] : [])],
 });
 
 /** A mock gateway listing `vaults`, and a pin file holding `pinned` for its origin. */

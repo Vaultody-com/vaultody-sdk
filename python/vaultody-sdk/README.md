@@ -3,7 +3,9 @@
 The official Vaultody SDK for Python, imported as `vaultody_sdk`. Python 3.10+. Dependencies:
 `vaultody-verify` (same version), `httpx`, `cryptography`.
 
-Release candidate: `pip install --pre vaultody-sdk`.
+Release candidate: `pip install "vaultody-sdk>=0.9.0rc1"`. A version that names a release candidate lets pip take
+pre-releases of this package only; `pip install --pre` would take them for every dependency too, such as an httpx
+development release the SDK does not work with.
 
 ```python
 from vaultody_sdk import Vaultody, FileSigner

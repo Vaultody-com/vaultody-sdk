@@ -6,6 +6,21 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Unreleased
 
+## 0.9.0-rc.2
+
+The second release candidate: `0.9.0-rc.1` with upper bounds on the Python dependencies, so pip no longer takes the
+httpx 1.0 development releases that broke `import vaultody_sdk`, and with vault keys read under the API's public field
+name. The embedded production root and the response-signing behaviour are those of `0.9.0-rc.1`.
+
+- Python: `vaultody-sdk` needs `httpx` below 1.0 (`httpx>=0.27,<1`), and the `requests` extra of `vaultody-verify`
+  `requests` below 3. `pip install --pre vaultody-sdk`, as the `0.9.0-rc.1` instructions said, also took an httpx 1.0
+  development release, and `import vaultody_sdk` failed (`module 'httpx' has no attribute 'ConnectError'`). The
+  instructions now name the version instead, `pip install "vaultody-sdk>=0.9.0rc1"`, which allows a pre-release of
+  the SDK only; `0.9.0-rc.1` installs and imports that way too. CI installs the wheels both ways and imports them.
+- Vault keys are read from `xpubs` (`[{ algorithm, xpub }]`) in List Vaults (`GET /vaults/{networkType}`), the name
+  the API publishes them under. `0.9.0-rc.1` read `mpcKeys`, so it never pins vault keys. Do not go back to
+  `0.9.0-rc.1` with a pin file `0.9.0-rc.2` wrote: it sees no keys for the pinned vaults and refuses every vault list.
+
 ## 0.9.0-rc.1
 
 The first release candidate. It embeds the production response-signing root (`0194e94f295844b04dbdfb885338fb4242095e55479a01a03caafee3e36cdd76`).

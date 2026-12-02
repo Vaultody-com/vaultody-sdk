@@ -52,16 +52,16 @@ function readVaultList(items) {
             throw new TypeError('a vault in the list has no id');
         }
         const keys = { ECDSA: null, EDDSA: null };
-        const mpcKeys = item.mpcKeys === undefined || item.mpcKeys === null ? [] : item.mpcKeys;
-        if (!Array.isArray(mpcKeys)) {
-            throw new TypeError(`vault ${item.id} has a malformed mpcKeys list`);
+        const xpubs = item.xpubs === undefined || item.xpubs === null ? [] : item.xpubs;
+        if (!Array.isArray(xpubs)) {
+            throw new TypeError(`vault ${item.id} has a malformed xpubs list`);
         }
-        for (const entry of mpcKeys) {
+        for (const entry of xpubs) {
             if (!entry || typeof entry.algorithm !== 'string' || typeof entry.xpub !== 'string' || entry.xpub === '') {
-                throw new TypeError(`vault ${item.id} has an mpcKeys entry without an algorithm and an xpub`);
+                throw new TypeError(`vault ${item.id} has an xpubs entry without an algorithm and an xpub`);
             }
             const algorithm = entry.algorithm.toUpperCase();
-            // As on the server (mpcKeys.find): the first key of an algorithm counts; others are ignored.
+            // As on the server: the first key of an algorithm counts; others are ignored.
             if (ALGORITHMS.includes(algorithm) && keys[algorithm] === null) {
                 keys[algorithm] = entry.xpub;
             }

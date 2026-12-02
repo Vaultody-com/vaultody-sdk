@@ -128,7 +128,7 @@ $xpubOf = static function (string $name) use ($addresses): string {
 };
 $vault = static fn (string $id, string $type, ?string $ecdsa, ?string $eddsa = null): array => [
     'id' => $id, 'type' => $type, 'name' => 'TEST vault ' . $id,
-    'mpcKeys' => array_values(array_filter([
+    'xpubs' => array_values(array_filter([
         $ecdsa === null ? null : ['algorithm' => 'ECDSA', 'xpub' => $ecdsa],
         $eddsa === null ? null : ['algorithm' => 'EDDSA', 'xpub' => $eddsa],
     ])),

@@ -62,16 +62,16 @@ final class PinModel
                 throw new \UnexpectedValueException('a vault in the list has no id');
             }
             $keys = ['ECDSA' => null, 'EDDSA' => null];
-            $mpcKeys = $item['mpcKeys'] ?? [];
-            if (!is_array($mpcKeys) || !array_is_list($mpcKeys)) {
-                throw new \UnexpectedValueException(sprintf('vault %s has a malformed mpcKeys list', $item['id']));
+            $xpubs = $item['xpubs'] ?? [];
+            if (!is_array($xpubs) || !array_is_list($xpubs)) {
+                throw new \UnexpectedValueException(sprintf('vault %s has a malformed xpubs list', $item['id']));
             }
-            foreach ($mpcKeys as $entry) {
+            foreach ($xpubs as $entry) {
                 if (!is_array($entry) || !is_string($entry['algorithm'] ?? null) || !is_string($entry['xpub'] ?? null) || $entry['xpub'] === '') {
-                    throw new \UnexpectedValueException(sprintf('vault %s has an mpcKeys entry without an algorithm and an xpub', $item['id']));
+                    throw new \UnexpectedValueException(sprintf('vault %s has an xpubs entry without an algorithm and an xpub', $item['id']));
                 }
                 $algorithm = strtoupper($entry['algorithm']);
-                // As on the server (mpcKeys.find): the first key of an algorithm counts; others are ignored.
+                // As on the server: the first key of an algorithm counts; others are ignored.
                 if (in_array($algorithm, self::ALGORITHMS, true) && $keys[$algorithm] === null) {
                     $keys[$algorithm] = $entry['xpub'];
                 }

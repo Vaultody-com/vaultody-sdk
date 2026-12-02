@@ -46,7 +46,7 @@ describe('test-vectors/security-events-v1.json', () => {
         // A release candidate that embeds the roots: unsigned answers until the gateway signs, then verified.
         const env = await setup({ signing: false, roots: 'embedded' });
         try {
-            env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', mpcKeys: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
+            env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', xpubs: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
             let item = { address: c.address, label: 'deposit', accountIndex: c.accountIndex, isChange: c.change, addressIndex: c.addressIndex, addressFormat: c.addressFormatWire };
             env.gw.route('POST', /\/addresses$/, () => ({ status: 201, body: { apiVersion: '2026-03-20', requestId: 'r', data: { item } } }));
             const generate = () => internal.request(env.client, 'generateDepositAddress', { vaultId: VAULT, blockchain: 'bitcoin', network: 'mainnet', label: 'deposit', vaultAccountId: '6630f1c2a9e4b5d7c8e9f0e2' });
@@ -95,7 +95,7 @@ describe('test-vectors/security-events-v1.json', () => {
         for (const [fields, code] of [[{ network: 'testnet' }, 'network_mismatch'], [{ blockchain: 'litecoin' }, 'mismatch'], [{ network: 'mainnet', blockchain: 'bitcoin' }, null]]) {
             const env = await setup();
             try {
-                env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', mpcKeys: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
+                env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', xpubs: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
                 env.gw.route('POST', /\/addresses$/, () => ({ status: 201, body: { apiVersion: '2026-03-20', requestId: 'r', data: { item: depositItem(fields) } } }));
                 if (code === null) {
                     assert.equal((await generate(env.client)).meta.addressChecks[0].status, 'verified');
@@ -115,7 +115,7 @@ describe('test-vectors/security-events-v1.json', () => {
         for (const [hook, expectLines, expectRaised] of [[undefined, true, 0], [() => {}, false, 0], [() => { throw new Error('hook down'); }, false, 2]]) {
             const env = await setup({ signing: false, client: { onSecurityEvent: hook } });
             try {
-                env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', mpcKeys: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
+                env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', xpubs: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
                 env.gw.route('POST', /\/addresses$/, () => ({ status: 201, body: { apiVersion: '2026-03-20', requestId: 'r', data: { item: depositItem({}) } } }));
                 await generate(env.client);
                 const lines = env.warnings.filter(message => message.startsWith('Vaultody security event: '));
@@ -147,7 +147,7 @@ describe('test-vectors/security-events-v1.json', () => {
         };
         const env = await setup({ client: { vaultKeyStore: store } });
         try {
-            env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', mpcKeys: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
+            env.gw.vaults.main = [{ id: VAULT, type: 'main', name: 'Vault', xpubs: [{ algorithm: 'ECDSA', xpub: c.xpub }] }];
             await assert.rejects(internal.request(env.client, 'listVaults', { networkType: 'main' }), error => error instanceof VaultKeyStoreError && error.code === 'store_conflict');
         } finally {
             await env.close();

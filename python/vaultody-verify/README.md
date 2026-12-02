@@ -11,9 +11,12 @@ it answers. This package checks both signatures against roots it has pinned.
 Python 3.10+. The only dependency is `cryptography`; `requests` support is an optional extra.
 
 ```bash
-pip install --pre 'vaultody-verify[requests]'          # the release candidate from PyPI
+pip install 'vaultody-verify[requests]>=0.9.0rc1'      # the release candidate from PyPI
 pip install './python/vaultody-verify[requests]'      # from a checkout
 ```
+
+A version that names a release candidate lets pip take pre-releases of this package only; `pip install --pre`
+would take them for every dependency too.
 
 ## Usage with `requests`
 
