@@ -20,7 +20,8 @@ const ROOT_NAMES = [
     'verifyChallengeProof', 'signApiRequest', 'signHmacV2Request', 'p1363ToDer', 'readSigningKeysResponse',
     'SigningKeyError', 'SignatureFormatError',
     // webhook deliveries
-    'verifyWebhookSignature', 'WebhookSignatureError', 'WEBHOOK_REASONS',
+    'verifyWebhookSignature', 'verifyWebhookDelivery', 'WebhookSignatureError', 'WEBHOOK_REASONS', 'WEBHOOK_MODES',
+    'DEFAULT_WEBHOOK_TOLERANCE_SECONDS', 'MAX_WEBHOOK_KEY_CERT_LIFETIME_SECONDS',
     // addresses against the vault xpub
     'checkAddress', 'networkOfVault', 'AddressVerificationError', 'ADDRESS_REASONS',
 ];

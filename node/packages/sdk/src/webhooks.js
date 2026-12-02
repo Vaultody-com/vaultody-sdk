@@ -1,20 +1,31 @@
 'use strict';
 
 /**
- * Webhook deliveries: verify X-Signature over the raw body, then read the event (test-vectors/webhook-v1.json).
+ * Webhook deliveries: verify the signature over the raw body, then read the event.
  *
- * The signature is checked before anything is parsed, against each configured secret in constant time, so a
- * rotation can accept the old and the new secret for a while. The scheme has no timestamp, and Vaultody may
- * deliver the same event more than once, so a valid signature does not prove a delivery is new: before acting
- * on an event, check whether it was acted on already, keyed on what the event is about, as the docs' Webhook
- * Notifications page says (outgoing transaction events: item.requestId and event; incoming ones:
- * item.transactionId, item.address, event and item.currentConfirmations, with item.parentTransactionId and
- * item.operationId in place of transactionId for an internal transfer). The SDK stores nothing. The headers
- * are taken whole, so a future signature header with a timestamp fits without a new signature here.
+ * Vaultody signs each delivery in two ways (@vaultody-com/verify/webhook says how): X-Signature, an HMAC with the
+ * webhook's signing secret (test-vectors/webhook-v1.json), and the Vaultody signature, the X-Vaultody-* headers, which
+ * needs no secret: a key certified through the same root as API responses signs the time of the attempt, the webhook
+ * id, the idempotency key and a hash of the body (test-vectors/webhook-signing-v1.json). The mode says which one counts:
+ *  - 'either' (the default when secrets are given): the Vaultody signature when the delivery carries any of its
+ *    headers, and then a failure is final; X-Signature when it carries none;
+ *  - 'vaultody' (the default without secrets): the Vaultody signature only;
+ *  - 'hmac': X-Signature only.
+ *
+ * The signature is checked before anything is parsed. X-Signature is checked against each configured secret in
+ * constant time, so a rotation can accept the old and the new secret for a while. Neither signature proves that a
+ * delivery is new: Vaultody retries a delivery that failed and may deliver the same event more than once. The
+ * Vaultody signature refuses a delivery signed more than toleranceSeconds (5 minutes) ago, so keep the
+ * (webhookId, idempotencyKey) of each delivery you acted on for that long and skip a repeat; record it only after
+ * acting, so a delivery that failed is still taken when it comes again. Before acting on an event, also check whether
+ * it was acted on already, keyed on what the event is about, as the docs' Webhook Notifications page says (outgoing
+ * transaction events: item.requestId and event; incoming ones: item.transactionId, item.address, event and
+ * item.currentConfirmations, with item.parentTransactionId and item.operationId in place of transactionId for an
+ * internal transfer). The SDK stores nothing.
  */
 
-const { verifyWebhookSignature, WebhookSignatureError: VerifyWebhookError } = require('@vaultody-com/verify/webhook');
-const { ConfigurationError: VerifyConfigurationError } = require('@vaultody-com/verify/response');
+const { verifyWebhookDelivery, WebhookSignatureError: VerifyWebhookError } = require('@vaultody-com/verify/webhook');
+const { ConfigurationError: VerifyConfigurationError, parseRoots } = require('@vaultody-com/verify/response');
 const { WebhookSignatureError, WebhookPayloadError, ConfigurationError } = require('./errors');
 
 /** The events the API documents; any other value of data.event is returned as it is, with known: false. */
@@ -34,34 +45,91 @@ const WEBHOOK_EVENTS = Object.freeze([
     'INCOMING_TX_REVERTED',
 ]);
 const KNOWN = new Set(WEBHOOK_EVENTS);
+// What a call may set; secrets is the third argument.
+const OPTIONS = new Set(['mode', 'roots', 'now', 'toleranceSeconds', 'expectedWebhookIds']);
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const stringOrNull = value => (typeof value === 'string' ? value : null);
+
+function readSecrets(secrets) {
+    if (secrets === undefined || secrets === null) {
+        return null;
+    }
+    const list = Array.isArray(secrets) ? secrets : [secrets];
+    if (list.length === 0 || !list.every(secret => typeof secret === 'string' && secret !== '')) {
+        throw new ConfigurationError('invalid_webhook_secret', 'the webhook signing secret must be a non-empty string, or a non-empty array of them during a rotation');
+    }
+
+    return list;
+}
+
+function readOptions(options) {
+    if (options === undefined || options === null) {
+        return {};
+    }
+    if (!isObject(options)) {
+        throw new TypeError('options must be an object: { mode, roots, now, toleranceSeconds, expectedWebhookIds }');
+    }
+    for (const key of Object.keys(options)) {
+        if (!OPTIONS.has(key)) {
+            throw new TypeError(`unknown option ${key}; the options are ${[...OPTIONS].join(', ')} (the secrets are the third argument)`);
+        }
+    }
+    if (options.roots !== undefined && options.roots !== null) {
+        try {
+            parseRoots(options.roots);
+        } catch (e) {
+            throw new ConfigurationError('invalid_option', `roots: ${e.message}`, { cause: e });
+        }
+    }
+
+    return options;
+}
 
 /**
  * Verifies one delivery and reads its event.
  *
  * @param {Buffer|Uint8Array|ArrayBuffer|string} rawBody the body exactly as received, not parsed JSON
  * @param {Object|Headers|Map} headers the request headers
- * @param {string|string[]} secrets the webhook's signing secret, or the secrets accepted during a rotation
+ * @param {string|string[]} [secrets] the webhook's signing secret for X-Signature, or the secrets accepted during a
+ *        rotation; leave it out to accept the Vaultody signature only
+ * @param {Object} [options]
+ * @param {'either'|'vaultody'|'hmac'} [options.mode] 'either' with secrets, else 'vaultody'
+ * @param {*} [options.roots] the root keys to trust instead of the embedded ones (test environments), as the client's
+ *        roots option takes them
+ * @param {number|Date} [options.now] the current time, as Unix seconds or a Date
+ * @param {number} [options.toleranceSeconds=300] how far the delivery's signing time may be from this machine's clock
+ * @param {string|string[]} [options.expectedWebhookIds] the ids of your webhooks: a delivery for another one is refused
+ *        (wrong_webhook)
  * @returns {{ event: string, known: boolean, item: Object|null, idempotencyKey: string|null, webhookId: string|null,
- *            walletId: string|null, apiVersion: string|null, inclusion: *, secretIndex: number, body: Object }}
- *          item is data.item; inclusion is data.inclusion when the event carries one (where the transaction sits
- *          in the chain); body is the whole parsed delivery, unknown fields included
- * @throws {WebhookSignatureError} missing, malformed or mismatch: treat the body as untrusted
+ *            walletId: string|null, apiVersion: string|null, inclusion: *, scheme: 'vaultody'|'hmac',
+ *            timestamp: number|null, secretIndex: number|null, body: Object }}
+ *          item is data.item; inclusion is data.inclusion when the event carries one (where the transaction sits in the
+ *          chain); scheme is the signature that passed; timestamp is when this attempt was signed (the Vaultody
+ *          signature), secretIndex the secret that matched (X-Signature); body is the whole parsed delivery, unknown
+ *          fields included
+ * @throws {WebhookSignatureError} the delivery fails its check (`reason`, `scheme`): treat the body as untrusted
  * @throws {WebhookPayloadError} it verified but is not a JSON object with data.event
- * @throws {ConfigurationError} no usable secret
+ * @throws {ConfigurationError} invalid_webhook_secret (no usable secret where the mode needs one), invalid_option (a
+ *         malformed root), no_root_keys (a delivery with the Vaultody signature and no root to check it)
  */
-function verifyWebhook(rawBody, headers, secrets) {
+function verifyWebhook(rawBody, headers, secrets, options) {
+    const list = readSecrets(secrets);
+    const settings = readOptions(options);
+    if (list === null && (settings.mode === 'either' || settings.mode === 'hmac')) {
+        throw new ConfigurationError('invalid_webhook_secret', `mode "${settings.mode}" checks X-Signature: pass the webhook signing secret, or set webhookSecrets on the client`);
+    }
+
     let verdict;
     try {
-        verdict = verifyWebhookSignature(rawBody, headers, secrets);
+        verdict = verifyWebhookDelivery(rawBody, headers, { ...settings, ...(list === null ? {} : { secrets: list }) });
     } catch (error) {
         if (error instanceof VerifyWebhookError) {
-            throw new WebhookSignatureError(error.reason, `the webhook delivery failed its signature check (${error.reason}); do not use its body`);
+            throw new WebhookSignatureError(error.reason, `the webhook delivery failed its signature check (${error.scheme}: ${error.reason}); do not use its body`, error.scheme);
         }
         if (error instanceof VerifyConfigurationError) {
-            throw new ConfigurationError('invalid_webhook_secret', error.message);
+            // The secrets and the roots option were read above, so what is left is a signed delivery with no root key.
+            throw new ConfigurationError('no_root_keys', `${error.message} Pass the root public keys in the roots option.`, { cause: error });
         }
         throw error;
     }
@@ -86,6 +154,8 @@ function verifyWebhook(rawBody, headers, secrets) {
         walletId: stringOrNull(body.walletId),
         apiVersion: stringOrNull(body.apiVersion),
         inclusion: data.inclusion === undefined ? null : data.inclusion,
+        scheme: verdict.scheme,
+        timestamp: verdict.timestamp,
         secretIndex: verdict.secretIndex,
         body,
     };

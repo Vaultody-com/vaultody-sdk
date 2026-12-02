@@ -177,7 +177,8 @@ class Vaultody {
      * @param {function(Object): void} [options.onSecurityEvent] pins, the latch, refused responses and
      *        addresses, the alarm; never carries a secret or an xpub
      * @param {{ warn: function(string): void }} [options.logger] default process.emitWarning
-     * @param {string|string[]} [options.webhookSecrets] for webhooks.verify
+     * @param {string|string[]} [options.webhookSecrets] for webhooks.verify: the webhook signing secrets X-Signature is
+     *        checked with. Without them webhooks.verify accepts the Vaultody signature only
      * @param {*} [options.dispatcher] passed to fetch: a proxy, or a custom CA (TLS checks can't be switched off)
      */
     constructor(options = {}) {
@@ -365,19 +366,21 @@ class Vaultody {
 
         this.webhooks = Object.freeze({
             /**
-             * Verifies a webhook delivery and reads its event (webhooks.js).
+             * Verifies a webhook delivery and reads its event (webhooks.js). The Vaultody signature is checked against
+             * this client's roots: the roots option when given (test environments), else the embedded ones.
              *
              * @param {Buffer|Uint8Array|ArrayBuffer|string} rawBody
              * @param {Object|Headers|Map} headers
-             * @param {string|string[]} [secrets] the client's webhookSecrets when not given
+             * @param {string|string[]} [secrets] the client's webhookSecrets when not given; with neither, only the
+             *        Vaultody signature is accepted
+             * @param {{ mode?: 'either'|'vaultody'|'hmac', roots?: *, now?: number|Date, toleranceSeconds?: number,
+             *           expectedWebhookIds?: string|string[] }} [options] as verifyWebhook takes them
              */
-            verify: (rawBody, headers, secrets) => {
-                const use = secrets === undefined ? this.#webhookSecrets : secrets;
-                if (use === undefined) {
-                    throw configError('invalid_webhook_secret', 'pass the webhook signing secret, or set webhookSecrets on the client');
-                }
+            verify: (rawBody, headers, secrets, options) => {
+                const use = secrets === undefined || secrets === null ? this.#webhookSecrets : secrets;
+                const roots = verifyRoots === undefined || verifyRoots === null ? {} : { roots: verifyRoots };
 
-                return verifyWebhook(rawBody, headers, use);
+                return verifyWebhook(rawBody, headers, use, { ...roots, ...(options === undefined || options === null ? {} : options) });
             },
         });
     }

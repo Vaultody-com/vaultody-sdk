@@ -15,7 +15,10 @@ const {
     readSigningKey, readSigningKeyFile, inspectPublicKey, generateSigningKeyPair, signChallengeProof, verifyChallengeProof,
     signApiRequest, signHmacV2Request, p1363ToDer, readSigningKeysResponse, SigningKeyError, SignatureFormatError,
 } = require('./keys');
-const { verifyWebhookSignature, WebhookSignatureError, WEBHOOK_REASONS } = require('./webhook');
+const {
+    verifyWebhookSignature, verifyWebhookDelivery, WebhookSignatureError, WEBHOOK_REASONS, WEBHOOK_MODES, DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+    MAX_WEBHOOK_KEY_CERT_LIFETIME_SECONDS,
+} = require('./webhook');
 const {
     checkAddress, networkOfVault, AddressVerificationError, ADDRESS_REASONS,
 } = require('./address');
@@ -45,8 +48,12 @@ module.exports = {
 
     // Webhook deliveries (also on "@vaultody-com/verify/webhook")
     verifyWebhookSignature,
+    verifyWebhookDelivery,
     WebhookSignatureError,
     WEBHOOK_REASONS,
+    WEBHOOK_MODES,
+    DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+    MAX_WEBHOOK_KEY_CERT_LIFETIME_SECONDS,
 
     // Addresses against the vault xpub (also on "@vaultody-com/verify/address")
     checkAddress,

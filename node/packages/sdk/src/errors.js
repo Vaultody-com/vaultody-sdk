@@ -154,11 +154,16 @@ class ConfigurationError extends VaultodyError {
     }
 }
 
-/** A webhook delivery whose X-Signature does not check out. `reason`: missing, malformed or mismatch. */
+/**
+ * A webhook delivery whose signature does not check out. `scheme` is the signature that was judged: 'vaultody' (the
+ * X-Vaultody-* headers; `reason`: missing, invalid, unsupported_version, unknown_root, expired, stale or wrong_webhook)
+ * or 'hmac' (X-Signature; `reason`: missing, malformed, mismatch or wrong_webhook).
+ */
 class WebhookSignatureError extends VaultodyError {
-    constructor(reason, message) {
+    constructor(reason, message, scheme = 'hmac') {
         super(message);
         this.reason = reason;
+        this.scheme = scheme;
     }
 }
 
