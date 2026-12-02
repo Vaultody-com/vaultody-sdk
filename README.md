@@ -91,8 +91,14 @@ The SDKs share more than the vectors below ([`docs/vault-keys-file.md`](docs/vau
   operation; a read signed again gets a new nonce
   (`retry-v1.json`, `nonce`). The one exception: the single immediate retry after `address_derivation_conflict`
   or `vault_accounts_creation_failed`, where nothing was executed, gets a new nonce and the same body.
+- **Webhook verification** (`webhooks.verify`): the same modes, `either` (the default with a webhook secret: the
+  Vaultody signature `X-Vaultody-*` when the delivery carries any of its headers, with no fallback, else
+  `X-Signature`), `vaultody` (the default without a secret) and `hmac`; the same options (tolerance, 300 seconds by
+  default; the expected webhook ids; the roots, the client's `roots` for a client); the same reasons, in the same order
+  (`webhook-v1.json`, `webhook-signing-v1.json`). The Vaultody signature is checked against the response-signing roots:
+  one chain of trust, no second root.
 - **The same error classes**: every one a `VaultodyError`, exported where `ApiError` is, with the same fields:
-  `ParameterError` `code` and `param`, `WebhookSignatureError` `reason`, `WebhookPayloadError`
+  `ParameterError` `code` and `param`, `WebhookSignatureError` `reason` and `scheme`, `WebhookPayloadError`
   (`envelope-errors-v1.json`, `sdkErrors`).
 
 ## Test vectors
@@ -113,6 +119,7 @@ being ported, and must shrink to zero. The Python sets that describe what a clie
 | `vault-key-pins-v1.json` | 28 (32 steps, +16 address checks) | Vault xpub pins: verified or unverified (trust on first use), upgrade, alarm (a new key and a type change refused), not verifiable, pins given in configuration; the address check, with `requireAddressPaths` (`path_missing`) | `generate-gateway-vectors.js`, signed with the gateway's response-signing code and checked with its reference verifier |
 | `address-v1.json` | 511 (+13 refused) | Addresses derived from a vault xpub at m/account/isChange/index, 17 chains, every network and address format | the vault service's own derivation code, copied (it names the path flag `change`; the API field is `isChange`) |
 | `webhook-v1.json` | 18 | `X-Signature` on webhook deliveries: case, rotation, tampering, format | `generate-sdk-vectors.js`, with the algorithm Vaultody signs webhook deliveries with |
+| `webhook-signing-v1.json` | 97 | The Vaultody signature on webhook deliveries (`X-Vaultody-*`): the chain root → webhook key → signer key with its purposes, key types and lifetimes (2 years, 3600 seconds), an API response certificate refused, stale and replayed deliveries, the ids against the body, `wrong_webhook`, header and certificate forms | Vaultody's webhook signer's own vector file, copied; the same test roots as `v1.json` |
 | `path-encoding-v1.json` | 18 | Path and query parameters → the exact request target | `generate-sdk-vectors.js` |
 | `p1363-der-v1.json` | 18 | P-256 signatures from IEEE P1363 r‖s to DER; a signer's 64-byte output is P1363 even when it starts like DER | `generate-sdk-vectors.js`, checked with node:crypto and openssl |
 | `envelope-errors-v1.json` | 87 (+10 `sdkErrors`) | Response envelope → item, page or typed error, for every catalogued error code and `api_nonce_reused`; `sdkErrors`: the errors raised with no answer, their classes and fields | `generate-sdk-vectors.js` from `contract/errors.json` |
@@ -134,9 +141,10 @@ node test-vectors/tools/generate-gateway-vectors.js --gateway <gateway checkout>
 node test-vectors/tools/generate-sdk-vectors.js
 ```
 
-The three gateway files and `address-v1.json` are copied from the server side's test fixtures when they
-change (`v1.json` ← `response-signing-v1.json`), with only their `regeneration` and `source` text reworded so
-that it names no internal repository or code; the cases are not touched.
+The three gateway files, `address-v1.json` and `webhook-signing-v1.json` are copied from the server side's test
+fixtures when they change (`v1.json` ← `response-signing-v1.json`; `webhook-signing-v1.json` keeps its name), with
+only their `regeneration` and `source` text reworded so that it names no internal repository or code; the cases are
+not touched.
 
 ## Contract and coverage
 

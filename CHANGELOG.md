@@ -6,6 +6,26 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Unreleased
 
+- Webhook deliveries signed by Vaultody (`X-Vaultody-*`, `test-vectors/webhook-signing-v1.json`) are verified in Node.js,
+  Python and PHP, next to `X-Signature`. The signature needs no secret: a webhook key in an HSM, certified by the
+  embedded response-signing root (one chain of trust, no new root), certifies a signer key that signs the time of each
+  delivery attempt, the webhook id, the idempotency key and a hash of the raw body.
+  - `webhooks.verify(rawBody, headers, secrets?, options?)` takes a mode: `either` (the default when a secret is given:
+    a delivery that carries any `X-Vaultody-*` header is judged by that signature alone, with no fallback to
+    `X-Signature`; one with none of them by `X-Signature`), `vaultody` (the default without a secret) and `hmac`.
+    `webhooks.verify` without a secret no longer fails with `invalid_webhook_secret`: it accepts the Vaultody
+    signature only.
+  - A delivery signed more than `toleranceSeconds` (Python `tolerance_seconds`, default 300) from the receiver's clock
+    is refused as `stale`; `expectedWebhookIds` (Python `expected_webhook_ids`) refuses one for another webhook
+    (`wrong_webhook`). The new reasons are `invalid`, `unsupported_version`, `unknown_root`, `expired`, `stale` and
+    `wrong_webhook`; `WebhookSignatureError` carries `scheme` (`vaultody` or `hmac`), and the event carries `scheme`,
+    `timestamp` and `secretIndex` (`null` when the Vaultody signature passed).
+  - A client checks the signature against its `roots` option when given. A webhook key certificate valid for more than
+    2 years, or a signer certificate valid for more than 3600 seconds, is refused (`invalid`), as is an API response
+    certificate.
+  - The verification packages: `verifyWebhookDelivery` (`@vaultody-com/verify`), `verify_webhook_delivery`
+    (`vaultody-verify`), `Verify\Webhook::verifyDelivery` (PHP).
+
 ## 0.9.0-rc.2
 
 The second release candidate: `0.9.0-rc.1` with upper bounds on the Python dependencies, so pip no longer takes the

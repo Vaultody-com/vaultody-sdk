@@ -67,15 +67,28 @@ $page->items; $page->hasMore; $next = $page->nextPage();
 - **Operations that return vault addresses or keys need a pin store** (below): `listVaults`,
   `generateDepositAddress`, `listAddressesByVaultAccountId`, `addAssetToVaultAccount`. Without one they throw
   `ConfigurationError` before anything is sent.
-- **Webhooks:** `$vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), $secret)` checks
-  `X-Signature` over the raw body (several secrets cover a rotation) and returns a `WebhookEvent`. A bad
-  signature throws `WebhookSignatureError` (`reason`: `missing`, `malformed`, `mismatch`), a signed body that is no
-  event `WebhookPayloadError`. The scheme has no timestamp, and Vaultody may deliver the same event more than
-  once: before acting on an event, check whether you already did, keyed on what the event is about, as the
-  developer docs' Webhook Notifications page says (outgoing transaction events: `item['requestId']` and the
-  event; incoming ones: `item['transactionId']`, `item['address']`, the event and `item['currentConfirmations']`,
-  with `parentTransactionId` and `operationId` in place of `transactionId` for an internal transfer). The SDK
-  stores nothing.
+- **Webhooks:** `$vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), $secret, $options)`
+  checks the delivery's signature over the raw body and returns a `WebhookEvent`. Vaultody signs each delivery twice:
+  the Vaultody signature (`X-Vaultody-*`, `webhook-signing-v1.json`) needs no secret (a key certified through the same
+  root as API responses signs the time of the attempt, the webhook id, the idempotency key and a hash of the body) and
+  is checked against the client's `roots` (the embedded production root unless you set them); `X-Signature`
+  (`webhook-v1.json`) is an HMAC with the webhook's signing secret (several secrets cover a rotation; `null` for none).
+  `'mode' => 'either'` (the default with a secret): a delivery that carries any `X-Vaultody-*` header is judged by the
+  Vaultody signature alone, and a failure there is final; one with none of them by `X-Signature`. `'vaultody'` (the
+  default without a secret): the Vaultody signature only. `'hmac'`: `X-Signature` only. `'toleranceSeconds'` (300):
+  a delivery signed further from your clock is refused (`stale`); `'expectedWebhookIds'`: refuse a delivery for a
+  webhook that is not yours (`wrong_webhook`); also `'roots'` and `'now'`. `$event->scheme` is the signature that
+  passed (`vaultody` with `$event->timestamp`, or `hmac` with `$event->secretIndex`). A bad signature throws
+  `WebhookSignatureError` with `$scheme` and `$reason` (`vaultody`: `missing`, `invalid`, `unsupported_version`,
+  `unknown_root`, `expired`, `stale`, `wrong_webhook`; `hmac`: `missing`, `malformed`, `mismatch`, `wrong_webhook`), a
+  signed body that is no event `WebhookPayloadError`. Neither signature proves that a delivery is new: Vaultody retries
+  a delivery that failed and may deliver the same event more than once. Keep the (`webhookId`, `idempotencyKey`) of each
+  delivery you acted on for at least the tolerance and skip a repeat, recorded only after acting; and before acting on
+  an event, check whether you already did, keyed on what the event is about, as the developer docs' Webhook
+  Notifications page says (outgoing transaction events: `item['requestId']` and the event; incoming ones:
+  `item['transactionId']`, `item['address']`, the event and `item['currentConfirmations']`, with
+  `parentTransactionId` and `operationId` in place of `transactionId` for an internal transfer). The SDK stores
+  nothing. `Verify\Webhook::verifyDelivery()` is the same check without the event.
 
 The methods are the only way to call the API; the client exposes no lower-level request call.
 
@@ -236,7 +249,9 @@ $vaultody = new Vaultody\Sdk\Vaultody([
     'logger' => $psr3Logger,    // optional: any object with warning(string $message)
 ]);
 
-$event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), getenv('VAULTODY_WEBHOOK_SECRET'));
+$event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), getenv('VAULTODY_WEBHOOK_SECRET'), [
+    'expectedWebhookIds' => [getenv('VAULTODY_WEBHOOK_ID')],    // optional
+]);
 ```
 
 ## Tests
