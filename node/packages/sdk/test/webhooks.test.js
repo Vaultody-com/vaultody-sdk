@@ -52,7 +52,8 @@ describe('test-vectors/webhook-signing-v1.json through the webhook helper', () =
             const { headers } = vector.verify;
             const roots = vector.verify.pinnedRoots.map(rootPem);
             // A client for the test roots and no secret: the Vaultody signature only.
-            const fromClient = () => client(undefined, { roots }).webhooks.verify(body, headers, undefined, optionsOf(vector));
+            // roots: null in the call keeps the client's, as in Python and PHP.
+            const fromClient = () => client(undefined, { roots }).webhooks.verify(body, headers, undefined, { ...optionsOf(vector), roots: null });
             // A secret too (mode "either"): the Vaultody signature still decides, as the delivery carries it.
             const either = () => verifyWebhook(body, headers, SECRET, { roots, ...optionsOf(vector) });
             if (vector.expected.valid) {
@@ -103,6 +104,7 @@ describe('test-vectors/webhook-signing-v1.json through the webhook helper', () =
             error => error instanceof ConfigurationError && error.code === 'invalid_webhook_secret');
         assert.throws(() => verifyWebhook(body, vector.verify.headers, undefined, { secrets: 'x' }), TypeError);
         assert.throws(() => verifyWebhook(body, vector.verify.headers, undefined, { mode: 'strict' }), TypeError);
+        assert.throws(() => client().webhooks.verify(body, vector.verify.headers, undefined, 'strict'), TypeError);
     });
 });
 

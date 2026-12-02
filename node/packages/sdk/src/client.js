@@ -378,9 +378,14 @@ class Vaultody {
              */
             verify: (rawBody, headers, secrets, options) => {
                 const use = secrets === undefined || secrets === null ? this.#webhookSecrets : secrets;
-                const roots = verifyRoots === undefined || verifyRoots === null ? {} : { roots: verifyRoots };
+                const settings = options === undefined || options === null ? {} : options;
+                if (!isObject(settings)) {
+                    return verifyWebhook(rawBody, headers, use, settings);
+                }
+                // A call's own roots win; without them (or with null), the client's.
+                const roots = settings.roots === undefined || settings.roots === null ? verifyRoots : settings.roots;
 
-                return verifyWebhook(rawBody, headers, use, { ...roots, ...(options === undefined || options === null ? {} : options) });
+                return verifyWebhook(rawBody, headers, use, { ...settings, ...(roots === undefined || roots === null ? {} : { roots }) });
             },
         });
     }
