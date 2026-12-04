@@ -87,7 +87,7 @@ def sync_client() -> None:
 
 def webhook_delivery(raw_body: bytes, headers: Dict[str, str]) -> None:
     # The Vaultody signature only (no secret), with the options a receiver sets; then with secrets ("either").
-    event = webhooks.verify(raw_body, headers, tolerance_seconds=300, expected_webhook_ids=["webhook-id"])
+    event = webhooks.verify(raw_body, headers, mode="vaultody", tolerance_seconds=300, expected_webhook_ids=["webhook-id"])
     assert_type(event, webhooks.WebhookEvent)
     assert_type(event.scheme, str)
     assert_type(event.timestamp, int | None)

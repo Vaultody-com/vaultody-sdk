@@ -178,7 +178,8 @@ class Vaultody {
      *        addresses, the alarm; never carries a secret or an xpub
      * @param {{ warn: function(string): void }} [options.logger] default process.emitWarning
      * @param {string|string[]} [options.webhookSecrets] for webhooks.verify: the webhook signing secrets X-Signature is
-     *        checked with. Without them webhooks.verify accepts the Vaultody signature only
+     *        checked with. Without them webhooks.verify needs a secret in each call, or mode 'vaultody' with
+     *        expectedWebhookIds
      * @param {*} [options.dispatcher] passed to fetch: a proxy, or a custom CA (TLS checks can't be switched off)
      */
     constructor(options = {}) {
@@ -372,8 +373,8 @@ class Vaultody {
              *
              * @param {Buffer|Uint8Array|ArrayBuffer|string} rawBody
              * @param {Object|Headers|Map} headers
-             * @param {string|string[]} [secrets] the client's webhookSecrets when not given; with neither, only the
-             *        Vaultody signature is accepted
+             * @param {string|string[]} [secrets] the client's webhookSecrets when not given; with neither, only mode
+             *        'vaultody' (with expectedWebhookIds) can be used
              * @param {{ mode?: 'either'|'vaultody'|'hmac', roots?: *, now?: number|Date, toleranceSeconds?: number,
              *           expectedWebhookIds?: string|string[] }} [options] as verifyWebhook takes them
              */

@@ -19,14 +19,19 @@ namespace Vaultody\Sdk\Verify;
  *        → the delivery.
  *    A delivery signed more than the tolerance (5 minutes by default) away from this machine's clock is refused.
  *
+ * The Vaultody signature does not name the receiver: a genuine delivery to one customer's webhook verifies just as
+ * well when it is sent on to another customer's endpoint within the tolerance. What ties a delivery to its receiver is
+ * X-Signature, made with that receiver's own secret, or the webhook id checked against the receiver's own ids. So
+ * every mode checks one of them.
+ *
  * verifyDelivery() takes a mode:
- *  - `either` (the default when secrets are given): a delivery that carries any X-Vaultody-* header is judged by the
- *    Vaultody signature first. When that fails, X-Signature is checked: if it verifies, the delivery is accepted as
- *    `hmac` and the result's vaultodySignatureError says why the Vaultody signature failed; if not, the Vaultody
- *    failure is thrown. Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone
- *    would not, while a clock that is off or an ended certificate does not make a receiver miss deliveries. A
- *    delivery with none of those headers is judged by X-Signature;
- *  - `vaultody` (the default when no secret is given): the Vaultody signature only;
+ *  - `either` (the default; it needs the secrets): X-Signature must verify. A delivery that carries any X-Vaultody-*
+ *    header is judged by the Vaultody signature first: when that verifies and X-Signature does too, the delivery is
+ *    accepted as `vaultody`; when it fails but X-Signature verifies, it is accepted as `hmac` and the result's
+ *    vaultodySignatureError says why the Vaultody signature failed; when both fail, the Vaultody failure is thrown.
+ *    This accepts nothing the secret alone would not, while a clock that is off or an ended certificate does not
+ *    make a receiver miss deliveries. A delivery with none of those headers is judged by X-Signature;
+ *  - `vaultody`: the Vaultody signature only, for a receiver without the secret. It needs expectedWebhookIds;
  *  - `hmac`: X-Signature only.
  *
  * The Vaultody signature's checks run in the order of the Node helper (@vaultody-com/verify/webhook) and Vaultody's
@@ -113,19 +118,21 @@ final class Webhook
      * @param array<array-key, mixed> $headers the request headers (name => value or name => list of values), names
      *        matched case-insensitively
      * @param array{mode?: string, secrets?: string|list<string>, roots?: mixed, now?: int|\DateTimeInterface|null, toleranceSeconds?: int, expectedWebhookIds?: string|list<string>} $options
-     *        mode: 'either' (the default with secrets), 'vaultody' (the default without) or 'hmac'. secrets: the
-     *        webhook's signing secret for X-Signature, or the secrets accepted during a rotation. roots: the root keys
-     *        to trust instead of the embedded ones (the roots of API responses: one chain of trust). now: Unix seconds
-     *        or a date. toleranceSeconds (300): how far the delivery's signing time may be from this machine's clock.
-     *        expectedWebhookIds: the ids of this receiver's webhooks; a delivery for another one is refused
-     *        (wrong_webhook).
+     *        mode: 'either' (the default), 'vaultody' or 'hmac'. secrets: the webhook's signing secret for
+     *        X-Signature, or the secrets accepted during a rotation; required in modes 'either' and 'hmac'. roots: the
+     *        root keys to trust instead of the embedded ones (the roots of API responses: one chain of trust). now:
+     *        Unix seconds or a date. toleranceSeconds (300): how far the delivery's signing time may be from this
+     *        machine's clock. expectedWebhookIds: the ids of this receiver's webhooks; a delivery for another one is
+     *        refused (wrong_webhook); required in mode 'vaultody'.
      * @return array{valid: true, scheme: string, secretIndex: ?int, webhookId: ?string, idempotencyKey: ?string, timestamp: ?int, rootId: ?string, webhookKeyId: ?string, podKeyId: ?string, vaultodySignatureError: ?WebhookSignatureError}
-     *         scheme 'hmac': secretIndex is set, and vaultodySignatureError when mode 'either' accepted X-Signature
-     *         after the Vaultody signature failed; scheme 'vaultody': everything but those two
+     *         secretIndex is set whenever X-Signature was checked (modes 'either' and 'hmac'); scheme 'vaultody': the
+     *         signed ids, the timestamp and the chain; vaultodySignatureError when mode 'either' accepted X-Signature
+     *         after the Vaultody signature failed
      * @throws WebhookSignatureError the delivery fails verification; $scheme says which signature was judged (in mode
-     *         'either', the Vaultody signature's failure when X-Signature does not verify either)
-     * @throws ConfigurationError no usable secret where the mode needs one, a malformed root, or a delivery with the
-     *         Vaultody signature and no root keys
+     *         'either', the Vaultody signature's failure when X-Signature does not verify either, and X-Signature's
+     *         failure when only it fails)
+     * @throws ConfigurationError no usable secret where the mode needs one, no usable expectedWebhookIds in mode
+     *         'vaultody', a malformed root, or a delivery with the Vaultody signature and no root keys
      * @throws \InvalidArgumentException an argument of the wrong shape
      */
     public static function verifyDelivery(mixed $rawBody, array $headers, #[\SensitiveParameter] array $options = []): array
@@ -154,7 +161,11 @@ final class Webhook
             }
         }
 
-        return ['valid' => true, 'scheme' => 'vaultody', 'secretIndex' => null] + $signed + ['vaultodySignatureError' => null];
+        // Mode "either": a genuine Vaultody signature may be on a delivery for another receiver, so X-Signature, made
+        // with this receiver's own secret, must verify as well.
+        $secretIndex = $settings['mode'] === 'either' ? self::checkHmac($rawBody, $headers, $settings['secrets'] ?? []) : null;
+
+        return ['valid' => true, 'scheme' => 'vaultody', 'secretIndex' => $secretIndex] + $signed + ['vaultodySignatureError' => null];
     }
 
     /**
@@ -244,12 +255,12 @@ final class Webhook
             }
         }
         $hasSecrets = ($options['secrets'] ?? null) !== null;
-        $mode = $options['mode'] ?? ($hasSecrets ? 'either' : 'vaultody');
+        $mode = $options['mode'] ?? 'either';
         if (!in_array($mode, self::MODES, true)) {
             throw new \InvalidArgumentException('mode must be one of ' . implode(', ', self::MODES));
         }
         if ($mode !== 'vaultody' && !$hasSecrets) {
-            throw new ConfigurationError(sprintf('mode "%s" checks X-Signature, so it needs the webhook signing secret (secrets)', $mode));
+            throw new ConfigurationError(sprintf('mode "%s" checks X-Signature, so it needs the webhook signing secret (secrets); without one, pass mode "vaultody" with expectedWebhookIds', $mode));
         }
         $tolerance = $options['toleranceSeconds'] ?? self::DEFAULT_TOLERANCE_SECONDS;
         if (!is_int($tolerance) || $tolerance < 0) {
@@ -270,18 +281,7 @@ final class Webhook
             throw new \InvalidArgumentException('now must be Unix seconds (an int) or a DateTimeInterface');
         }
 
-        $expected = $options['expectedWebhookIds'] ?? null;
-        if ($expected !== null) {
-            $expected = is_array($expected) ? $expected : [$expected];
-            if ($expected === [] || !array_is_list($expected)) {
-                throw new \InvalidArgumentException('expectedWebhookIds must be a webhook id, or a non-empty list of them');
-            }
-            foreach ($expected as $id) {
-                if (!is_string($id) || $id === '') {
-                    throw new \InvalidArgumentException('expectedWebhookIds must be a webhook id, or a non-empty list of them');
-                }
-            }
-        }
+        $expected = self::readExpectedWebhookIds($options['expectedWebhookIds'] ?? null, $mode);
 
         return [
             'mode' => $mode,
@@ -294,6 +294,34 @@ final class Webhook
             'toleranceSeconds' => $tolerance,
             'expectedWebhookIds' => $expected,
         ];
+    }
+
+    /**
+     * The receiver's webhook ids, read as the secrets are: they are what ties a delivery to this receiver, so a missing
+     * list in mode 'vaultody', or an empty one, is a setup error.
+     *
+     * @return list<string>|null
+     */
+    private static function readExpectedWebhookIds(mixed $ids, string $mode): ?array
+    {
+        if ($ids === null) {
+            if ($mode === 'vaultody') {
+                throw new ConfigurationError('mode "vaultody" needs expectedWebhookIds, the ids of your webhooks: the Vaultody signature does not name the receiver, so without them a genuine delivery for another webhook passes');
+            }
+
+            return null;
+        }
+        $list = is_array($ids) ? $ids : [$ids];
+        if ($list === [] || !array_is_list($list)) {
+            throw new ConfigurationError('expectedWebhookIds must be a webhook id, or a non-empty list of them');
+        }
+        foreach ($list as $id) {
+            if (!is_string($id) || $id === '') {
+                throw new ConfigurationError('expectedWebhookIds must be a webhook id, or a non-empty list of them');
+            }
+        }
+
+        return $list;
     }
 
     /**

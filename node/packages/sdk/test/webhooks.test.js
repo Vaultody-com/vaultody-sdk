@@ -42,10 +42,14 @@ describe('test-vectors/webhook-v1.json through the webhook helper', () => {
 
 describe('test-vectors/webhook-signing-v1.json through the webhook helper', () => {
     const SECRET = 'TEST-ONLY webhook signing secret A';
-    const optionsOf = vector => ({
+    // Mode "vaultody" needs the receiver's webhook ids: a case that names none is received by the webhook it was
+    // signed for.
+    const vaultodyOf = vector => ({
+        mode: 'vaultody',
         now: vector.verify.now,
-        ...(vector.verify.expectedWebhookIds === undefined ? {} : { expectedWebhookIds: vector.verify.expectedWebhookIds }),
+        expectedWebhookIds: vector.verify.expectedWebhookIds === undefined ? [vector.signed.webhookId] : vector.verify.expectedWebhookIds,
     });
+    const caseNamed = name => SIGNING.cases.find(candidate => candidate.name === name);
 
     for (const vector of SIGNING.cases) {
         it(vector.name, () => {
@@ -54,9 +58,11 @@ describe('test-vectors/webhook-signing-v1.json through the webhook helper', () =
             const roots = vector.verify.pinnedRoots.map(rootPem);
             // A client for the test roots and no secret: the Vaultody signature only.
             // roots: null in the call keeps the client's, as in Python and PHP.
-            const fromClient = () => client(undefined, { roots }).webhooks.verify(body, headers, undefined, { ...optionsOf(vector), roots: null });
-            // A secret too (mode "either"): the Vaultody signature still decides, as the delivery carries it.
-            const either = () => verifyWebhook(body, headers, SECRET, { roots, ...optionsOf(vector) });
+            const fromClient = () => client(undefined, { roots }).webhooks.verify(body, headers, undefined, { ...vaultodyOf(vector), roots: null });
+            // A secret too (the default, "either"): X-Signature must verify as well.
+            const either = extra => verifyWebhook(body, { ...headers, ...extra }, SECRET, {
+                roots, now: vector.verify.now, ...(vector.verify.expectedWebhookIds === undefined ? {} : { expectedWebhookIds: vector.verify.expectedWebhookIds }),
+            });
             if (vector.expected.valid) {
                 const event = fromClient();
                 const parsed = JSON.parse(body.toString('utf8'));
@@ -67,25 +73,27 @@ describe('test-vectors/webhook-signing-v1.json through the webhook helper', () =
                 assert.equal(event.idempotencyKey, vector.expected.result.idempotencyKey);
                 assert.equal(event.event, parsed.data.event);
                 assert.deepEqual(event.body, parsed);
-                assert.deepEqual(either(), event);
+                assert.deepEqual(either({ 'X-Signature': sign(body, SECRET) }), { ...event, secretIndex: 0 });
+                assert.throws(() => either({ 'X-Signature': sign(body, 'another secret') }), error => error instanceof WebhookSignatureError && error.reason === 'mismatch' && error.scheme === 'hmac');
             } else {
                 assert.throws(fromClient, error => error instanceof WebhookSignatureError && error.reason === vector.expected.reason && error.scheme === 'vaultody');
-                assert.throws(either, error => error instanceof WebhookSignatureError && error.reason === vector.expected.reason);
+                // Without X-Signature as well, the Vaultody failure is the one thrown.
+                assert.throws(() => either({}), error => error instanceof WebhookSignatureError && error.reason === vector.expected.reason);
             }
         });
     }
 
     it('checks against the embedded roots by default, which never signed these test deliveries', () => {
-        const vector = SIGNING.cases.find(candidate => candidate.name === 'valid_current_root');
+        const vector = caseNamed('valid_current_root');
         const body = Buffer.from(vector.verify.bodyBase64, 'base64');
-        assert.throws(() => client().webhooks.verify(body, vector.verify.headers, undefined, { now: vector.verify.now }), { reason: 'unknown_root', scheme: 'vaultody' });
-        assert.throws(() => verifyWebhook(body, vector.verify.headers, undefined, { now: vector.verify.now }), { reason: 'unknown_root' });
+        assert.throws(() => client().webhooks.verify(body, vector.verify.headers, undefined, vaultodyOf(vector)), { reason: 'unknown_root', scheme: 'vaultody' });
+        assert.throws(() => verifyWebhook(body, vector.verify.headers, undefined, vaultodyOf(vector)), { reason: 'unknown_root' });
     });
 
     it('a call can pass its own roots, mode and tolerance', () => {
-        const vector = SIGNING.cases.find(candidate => candidate.name === 'replay_after_30_minutes');
+        const vector = caseNamed('replay_after_30_minutes');
         const body = Buffer.from(vector.verify.bodyBase64, 'base64');
-        const options = { roots: [rootPem('current')], now: vector.verify.now };
+        const options = { ...vaultodyOf(vector), roots: [rootPem('current')] };
         assert.throws(() => client().webhooks.verify(body, vector.verify.headers, undefined, options), { reason: 'stale' });
         assert.equal(client().webhooks.verify(body, vector.verify.headers, undefined, { ...options, toleranceSeconds: 1800 }).scheme, 'vaultody');
         // "hmac" ignores the X-Vaultody-* headers
@@ -93,8 +101,50 @@ describe('test-vectors/webhook-signing-v1.json through the webhook helper', () =
         assert.equal(client(SECRET).webhooks.verify(body, signed, undefined, { mode: 'hmac' }).scheme, 'hmac');
     });
 
+    describe('a genuine delivery for another customer\'s webhook, sent on to this receiver within the tolerance', () => {
+        // Customer A receives a genuine signed delivery for its own webhook and sends the same bytes and headers, its
+        // own X-Signature included, to customer B's endpoint. The Vaultody signature names no receiver, so it verifies.
+        const vector = caseNamed('valid_current_root');
+        const body = Buffer.from(vector.verify.bodyBase64, 'base64');
+        const replayed = { ...vector.verify.headers, 'X-Signature': sign(body, 'secret of customer A') };
+        const roots = vector.verify.pinnedRoots.map(rootPem);
+        const now = { now: vector.verify.now };
+
+        it('the default mode refuses it: X-Signature does not verify with B\'s secret', () => {
+            assert.throws(() => client('secret of customer B', { roots }).webhooks.verify(body, replayed, undefined, now),
+                error => error instanceof WebhookSignatureError && error.reason === 'mismatch' && error.scheme === 'hmac');
+            assert.throws(() => verifyWebhook(body, replayed, ['secret of customer B'], { ...now, roots }),
+                error => error instanceof WebhookSignatureError && error.reason === 'mismatch' && error.scheme === 'hmac');
+            // A's own client still takes it.
+            assert.equal(client('secret of customer A', { roots }).webhooks.verify(body, replayed, undefined, now).scheme, 'vaultody');
+        });
+
+        it('mode "vaultody" refuses it: its webhook id is not one of B\'s', () => {
+            assert.throws(() => client(undefined, { roots }).webhooks.verify(body, replayed, undefined, { ...now, mode: 'vaultody', expectedWebhookIds: ['webhook of customer B'] }),
+                error => error instanceof WebhookSignatureError && error.reason === 'wrong_webhook' && error.scheme === 'vaultody');
+            assert.throws(() => verifyWebhook(body, replayed, undefined, { ...now, roots, mode: 'vaultody', expectedWebhookIds: 'webhook of customer B' }),
+                error => error instanceof WebhookSignatureError && error.reason === 'wrong_webhook');
+        });
+
+        it('neither mode can be called without what ties a delivery to its receiver', () => {
+            const withRoots = client(undefined, { roots });
+            // No secret in the default mode: refused before anything is checked, as before the Vaultody signature.
+            for (const run of [() => withRoots.webhooks.verify(body, replayed), () => withRoots.webhooks.verify(body, replayed, undefined, now), () => verifyWebhook(body, replayed)]) {
+                assert.throws(run, error => error instanceof ConfigurationError && error.code === 'invalid_webhook_secret');
+            }
+            // Mode "vaultody" without the receiver's webhook ids, with or without a secret.
+            for (const expectedWebhookIds of [undefined, null, [], '', [''], [undefined]]) {
+                for (const secrets of [undefined, 'secret of customer B']) {
+                    assert.throws(() => withRoots.webhooks.verify(body, replayed, secrets, { ...now, mode: 'vaultody', expectedWebhookIds }),
+                        error => error instanceof ConfigurationError && error.code === 'invalid_option');
+                }
+            }
+            assert.throws(() => verifyWebhook(body, replayed, undefined, { mode: 'vaultody' }), error => error instanceof ConfigurationError && error.code === 'invalid_option');
+        });
+    });
+
     it('mode "either": a Vaultody signature that fails is warned about and the delivery accepted by a valid X-Signature', () => {
-        const vector = SIGNING.cases.find(candidate => candidate.name === 'stale_too_old');
+        const vector = caseNamed('stale_too_old');
         const body = Buffer.from(vector.verify.bodyBase64, 'base64');
         const options = { now: vector.verify.now };
         const roots = vector.verify.pinnedRoots.map(rootPem);
@@ -111,25 +161,29 @@ describe('test-vectors/webhook-signing-v1.json through the webhook helper', () =
         assert.equal(warnings.length, 1);
         assert.match(warnings[0], new RegExp(`^Vaultody webhook delivery ${event.webhookId}/${event.idempotencyKey} accepted by X-Signature: its Vaultody signature failed \\(stale: `));
 
-        // X-Signature wrong too: refused with the Vaultody reason. No secret ("vaultody"): refused, no fallback.
+        // X-Signature wrong too: refused with the Vaultody reason. Mode "vaultody": refused, no fallback.
         warnings.length = 0;
         assert.throws(() => withLogger(SECRET).webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, 'another secret') }, undefined, options),
             error => error instanceof WebhookSignatureError && error.reason === 'stale' && error.scheme === 'vaultody');
-        assert.throws(() => withLogger().webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, SECRET) }, undefined, options),
-            error => error instanceof WebhookSignatureError && error.reason === 'stale' && error.scheme === 'vaultody');
-        assert.throws(() => withLogger(SECRET).webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, SECRET) }, undefined, { ...options, mode: 'vaultody' }),
-            error => error instanceof WebhookSignatureError && error.reason === 'stale');
+        for (const secrets of [undefined, SECRET]) {
+            assert.throws(() => withLogger(secrets).webhooks.verify(body, { ...vector.verify.headers, 'X-Signature': sign(body, SECRET) }, undefined, vaultodyOf(vector)),
+                error => error instanceof WebhookSignatureError && error.reason === 'stale' && error.scheme === 'vaultody');
+        }
         assert.deepEqual(warnings, []);
-        // A valid Vaultody signature has none.
-        const valid = SIGNING.cases.find(candidate => candidate.name === 'valid_current_root');
-        assert.equal(client(SECRET, { roots }).webhooks.verify(Buffer.from(valid.verify.bodyBase64, 'base64'), valid.verify.headers, undefined, { now: valid.verify.now }).vaultodySignatureError, null);
+        // A valid Vaultody signature has none, and the secret that matched X-Signature is given.
+        const valid = caseNamed('valid_current_root');
+        const validBody = Buffer.from(valid.verify.bodyBase64, 'base64');
+        const both = client(SECRET, { roots }).webhooks.verify(validBody, { ...valid.verify.headers, 'X-Signature': sign(validBody, SECRET) }, undefined, { now: valid.verify.now });
+        assert.equal(both.scheme, 'vaultody');
+        assert.equal(both.secretIndex, 0);
+        assert.equal(both.vaultodySignatureError, null);
     });
 
     it('setup errors are ConfigurationErrors with a code', () => {
-        const vector = SIGNING.cases.find(candidate => candidate.name === 'valid_current_root');
+        const vector = caseNamed('valid_current_root');
         const body = Buffer.from(vector.verify.bodyBase64, 'base64');
         const options = { now: vector.verify.now };
-        assert.throws(() => client(undefined, { unsupported: { embeddedRoots: { current: '', next: '' } } }).webhooks.verify(body, vector.verify.headers, undefined, options),
+        assert.throws(() => client(undefined, { unsupported: { embeddedRoots: { current: '', next: '' } } }).webhooks.verify(body, vector.verify.headers, undefined, vaultodyOf(vector)),
             error => error instanceof ConfigurationError && error.code === 'no_root_keys');
         assert.throws(() => verifyWebhook(body, vector.verify.headers, undefined, { ...options, roots: 'not a key' }),
             error => error instanceof ConfigurationError && error.code === 'invalid_option');
@@ -170,13 +224,14 @@ describe('webhook events', () => {
         assert.throws(() => verifyWebhook(body, { 'x-signature': sign(body, secret) }, secret), WebhookPayloadError);
     });
 
-    it('checks X-Signature only with a secret, from the call or the client; without one only the Vaultody signature passes', () => {
+    it('takes the secret from the call or the client; without either, only mode "vaultody" with webhook ids can be used', () => {
         const body = Buffer.from(JSON.stringify({ webhookId: 'h', idempotencyKey: 'k', data: { event: 'OUTGOING_MINED' } }), 'utf8');
         const headers = { 'X-Signature': sign(body, secret) };
         assert.equal(client(secret).webhooks.verify(body, headers).secretIndex, 0);
         assert.equal(client().webhooks.verify(body, headers, [secret]).secretIndex, 0);
-        assert.throws(() => client().webhooks.verify(body, headers), error => error instanceof WebhookSignatureError && error.reason === 'missing' && error.scheme === 'vaultody');
-        assert.throws(() => verifyWebhook(body, headers), error => error instanceof WebhookSignatureError && error.reason === 'missing' && error.scheme === 'vaultody');
+        assert.throws(() => client().webhooks.verify(body, headers), error => error instanceof ConfigurationError && error.code === 'invalid_webhook_secret');
+        assert.throws(() => verifyWebhook(body, headers), error => error instanceof ConfigurationError && error.code === 'invalid_webhook_secret');
+        assert.throws(() => client().webhooks.verify(body, headers, undefined, { mode: 'vaultody', expectedWebhookIds: 'h' }), error => error instanceof WebhookSignatureError && error.reason === 'missing' && error.scheme === 'vaultody');
         assert.throws(() => client().webhooks.verify(body, headers, undefined, { mode: 'hmac' }), error => error instanceof ConfigurationError && error.code === 'invalid_webhook_secret');
         assert.throws(() => verifyWebhook(body, headers, []), error => error instanceof ConfigurationError && error.code === 'invalid_webhook_secret');
         assert.throws(() => client(secret).webhooks.verify(body, headers, undefined, { expectedWebhookIds: 'another' }), { reason: 'wrong_webhook', scheme: 'hmac' });

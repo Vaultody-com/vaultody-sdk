@@ -1,20 +1,23 @@
 """Webhook deliveries: check the signature on the raw body, then read the event.
 
     event = vaultody_sdk.webhooks.verify(raw_body, request.headers, [new_secret, old_secret])
-    event = vaultody_sdk.webhooks.verify(raw_body, request.headers)    # the Vaultody signature only
+    # the Vaultody signature only: no secret, but your webhook ids
+    event = vaultody_sdk.webhooks.verify(raw_body, request.headers, mode="vaultody", expected_webhook_ids=[webhook_id])
 
 Vaultody signs each delivery in two ways (vaultody_verify.webhook says how): X-Signature, an HMAC with the webhook's
 signing secret (test-vectors/webhook-v1.json), and the Vaultody signature, the X-Vaultody-* headers, which needs no
 secret: a key certified through the same root as API responses signs the time of the attempt, the webhook id, the
-idempotency key and a hash of the body (test-vectors/webhook-signing-v1.json). ``mode`` says which one counts:
+idempotency key and a hash of the body (test-vectors/webhook-signing-v1.json). The Vaultody signature does not name
+the receiver, so a genuine delivery to another customer's webhook, sent on to your endpoint within the tolerance,
+verifies too: what ties a delivery to you is X-Signature with your secret, or the webhook id checked against your own.
+``mode`` says which one counts:
 
-- ``"either"`` (the default when secrets are given): the Vaultody signature when the delivery carries any of its
-  headers; if it fails there but X-Signature verifies, the delivery is accepted as ``"hmac"``, with
-  ``vaultody_signature_error`` and one warning on the ``vaultody_sdk`` logger saying why (if X-Signature fails too,
-  the Vaultody failure is raised). Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the
-  secret alone would not, while a clock that is off or an ended certificate does not make you miss deliveries.
-  X-Signature when the delivery carries none of those headers;
-- ``"vaultody"`` (the default without secrets): the Vaultody signature only;
+- ``"either"`` (the default; it needs the secrets): X-Signature must verify. When the delivery carries any of the
+  Vaultody signature's headers, that signature is checked first: if it verifies too, the delivery is accepted as
+  ``"vaultody"``; if it fails, as ``"hmac"``, with ``vaultody_signature_error`` and one warning on the
+  ``vaultody_sdk`` logger saying why (if X-Signature fails too, the Vaultody failure is raised). This accepts nothing
+  the secret alone would not, while a clock that is off or an ended certificate does not make you miss deliveries;
+- ``"vaultody"``: the Vaultody signature only, for a receiver without the secret; it needs ``expected_webhook_ids``;
 - ``"hmac"``: X-Signature only.
 
 The signature is checked before the body is parsed. X-Signature is checked against each secret given (several cover a
@@ -71,9 +74,9 @@ class WebhookEvent:
     ``event`` is ``data.event``; ``item`` is ``data.item`` as sent (unknown fields kept, amounts as
     strings); ``vault_id`` is the payload's ``walletId``. ``scheme`` is the signature that passed:
     ``"vaultody"`` (then ``timestamp`` is when this attempt was signed) or ``"hmac"`` (then
-    ``secret_index`` says which configured secret matched, and ``vaultody_signature_error`` why the
-    Vaultody signature failed when mode ``"either"`` accepted X-Signature instead). ``raw`` is the whole
-    parsed payload.
+    ``vaultody_signature_error`` says why the Vaultody signature failed when mode ``"either"`` accepted
+    X-Signature instead). ``secret_index`` says which configured secret matched, whenever X-Signature was
+    checked. ``raw`` is the whole parsed payload.
     """
 
     event: str
@@ -150,21 +153,23 @@ def verify(
 
     :param raw_body: the request body exactly as received, bytes (str is taken as UTF-8)
     :param headers: the request headers, any mapping; names are matched case-insensitively
-    :param secrets: the webhook's signing secret for X-Signature, or a list of them during a rotation; leave it out to
-        accept the Vaultody signature only
-    :param mode: ``"either"`` (the default with secrets), ``"vaultody"`` (the default without) or ``"hmac"``
+    :param secrets: the webhook's signing secret for X-Signature, or a list of them during a rotation; required unless
+        ``mode="vaultody"``
+    :param mode: ``"either"`` (the default), ``"vaultody"`` or ``"hmac"``
     :param roots: the root keys to trust instead of the embedded ones (test environments), as ``roots=`` of the client
     :param now: the current time in Unix seconds, for tests; defaults to the system clock
     :param tolerance_seconds: how far the delivery's signing time may be from the local clock (300)
-    :param expected_webhook_ids: the ids of your webhooks: a delivery for another one is refused (``wrong_webhook``)
+    :param expected_webhook_ids: the ids of your webhooks: a delivery for another one is refused (``wrong_webhook``);
+        required with ``mode="vaultody"``
     :returns: a WebhookEvent subclass: OutgoingTransactionEvent, IncomingTransactionEvent,
         IncomingTransactionRevertedEvent or UnknownWebhookEvent
     :raises WebhookSignatureError: the delivery fails its check (``reason``; ``scheme`` says which signature was
         judged; in mode ``"either"`` the Vaultody signature's failure when X-Signature fails too); the body was not
         parsed
     :raises WebhookPayloadError: the signature checked out but the body is not a Vaultody event
-    :raises vaultody_verify.ConfigurationError: no usable secret where the mode needs one, a malformed root, or a
-        delivery with the Vaultody signature and no root to check it
+    :raises vaultody_verify.ConfigurationError: no usable secret where the mode needs one, no usable
+        ``expected_webhook_ids`` with ``mode="vaultody"``, a malformed root, or a delivery with the Vaultody signature
+        and no root to check it
     """
     try:
         verification = verify_webhook_delivery(

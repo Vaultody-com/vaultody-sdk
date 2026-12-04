@@ -55,6 +55,10 @@ def _options(vector, **extra):
         "expected_webhook_ids": vector["verify"].get("expectedWebhookIds"),
     }
     options.update(extra)
+    # Mode "vaultody" needs the receiver's webhook ids: a case that names none is received by the webhook it was
+    # signed for.
+    if options["mode"] == "vaultody" and options["expected_webhook_ids"] is None and "expected_webhook_ids" not in extra:
+        options["expected_webhook_ids"] = [vector["signed"]["webhookId"]]
     return options
 
 
@@ -106,17 +110,26 @@ def test_vector(vector):
     der_roots = [_root_der(name) for name in vector["verify"]["pinnedRoots"]]
     again = lambda: verify_webhook_delivery(body.decode("utf-8"), _CaseInsensitive(headers), **_options(vector, roots=der_roots))  # noqa: E731
     assert _verdict(again) == vector["expected"]
-    # Mode "either" with a secret: the Vaultody signature decides, as the delivery carries it; only the delivery with
-    # none of the headers is judged by X-Signature, which it lacks too.
-    either = lambda: verify_webhook_delivery(body, headers, **_options(vector, mode="either", secrets=SECRET))  # noqa: E731
-    assert _verdict(either) == vector["expected"]
-    scheme = "hmac" if vector["name"] == "missing_all" else "vaultody"
+    # Mode "either" requires X-Signature with the receiver's secret as well.
+    options = _options(vector, mode="either", secrets=SECRET)
+    without_hmac = {name: value for name, value in headers.items() if name.lower() != "x-signature"}
     if vector["expected"]["valid"]:
-        assert either().scheme == scheme and either().secret_index is None
-    else:
+        # Both signatures verify: the same verdict, and the secret that matched.
+        both = lambda: verify_webhook_delivery(body, dict(without_hmac, **{"X-Signature": _hmac(body)}), **options)  # noqa: E731
+        assert _verdict(both) == vector["expected"]
+        assert (both().scheme, both().secret_index) == ("vaultody", 0)
+        # A genuine Vaultody signature alone is not enough (valid_with_other_headers carries an X-Signature of its own,
+        # made with another secret).
         with pytest.raises(WebhookSignatureError) as raised:
-            either()
-        assert raised.value.scheme == scheme
+            verify_webhook_delivery(body, without_hmac, **options)
+        assert (raised.value.reason, raised.value.scheme) == ("missing", "hmac")
+    else:
+        # Without X-Signature the Vaultody failure is raised: only the delivery with none of its headers is judged by
+        # X-Signature, which it lacks too.
+        with pytest.raises(WebhookSignatureError) as raised:
+            verify_webhook_delivery(body, headers, **options)
+        scheme = "hmac" if vector["name"] == "missing_all" else "vaultody"
+        assert (raised.value.reason, raised.value.scheme) == (vector["expected"]["reason"], scheme)
 
 
 VALID = _case("valid_current_root")
@@ -198,7 +211,7 @@ def test_vaultody_mode_stays_strict():
     stale = _case("stale_too_old")
     body = _body(stale)
     headers = dict(stale["verify"]["headers"], **{"X-Signature": _hmac(body)})
-    for extra in ({"secrets": SECRET}, {}):
+    for extra in ({"secrets": SECRET}, {"mode": "vaultody"}):
         with pytest.raises(WebhookSignatureError) as raised:
             verify_webhook_delivery(body, headers, **_options(stale, **extra))
         assert (raised.value.reason, raised.value.scheme) == ("stale", "vaultody")
@@ -219,12 +232,65 @@ def test_either_without_vaultody_headers_is_x_signature_and_needs_no_root():
     assert verify_webhook_delivery(body, headers, secrets=SECRET).scheme == "hmac"
 
 
-def test_vaultody_mode_is_the_default_without_secrets():
+def test_vaultody_mode_refuses_a_delivery_with_x_signature_only():
     body = _body(VALID)
-    for options in ({}, {"mode": "vaultody", "secrets": SECRET}):
+    expected = {"expected_webhook_ids": VALID["signed"]["webhookId"]}
+    for options in ({"mode": "vaultody", **expected}, {"mode": "vaultody", "secrets": SECRET, **expected}):
         with pytest.raises(WebhookSignatureError) as raised:
             verify_webhook_delivery(body, {"X-Signature": _hmac(body)}, **options)
         assert (raised.value.reason, raised.value.scheme) == ("missing", "vaultody")
+
+
+# Customer A receives a genuine signed delivery for its own webhook and sends the same bytes and headers, its own
+# X-Signature included, to customer B's endpoint. The Vaultody signature names no receiver, so it verifies.
+_REPLAYED = dict(
+    VALID["verify"]["headers"],
+    **{"X-Signature": hmac.new(b"secret of customer A", _body(VALID), hashlib.sha256).hexdigest()},
+)
+_AT_B = {"roots": [_root_pem(name) for name in VALID["verify"]["pinnedRoots"]], "now": VALID["verify"]["now"]}
+
+
+def test_cross_customer_replay_has_a_genuine_vaultody_signature():
+    result = verify_webhook_delivery(
+        _body(VALID), _REPLAYED, mode="vaultody", expected_webhook_ids=VALID["signed"]["webhookId"], **_AT_B
+    )
+    assert result.scheme == "vaultody"
+
+
+@pytest.mark.parametrize("options", [{"secrets": "secret of customer B"}, {"mode": "either", "secrets": ["secret of customer B", "old secret of B"]}])
+def test_cross_customer_replay_is_refused_by_the_default_mode(options):
+    with pytest.raises(WebhookSignatureError) as raised:
+        verify_webhook_delivery(_body(VALID), _REPLAYED, **options, **_AT_B)
+    assert (raised.value.reason, raised.value.scheme) == ("mismatch", "hmac")
+    # Without A's X-Signature, it is missing.
+    with pytest.raises(WebhookSignatureError) as raised:
+        verify_webhook_delivery(_body(VALID), VALID["verify"]["headers"], **options, **_AT_B)
+    assert (raised.value.reason, raised.value.scheme) == ("missing", "hmac")
+
+
+@pytest.mark.parametrize("expected", ["webhook of customer B", ["webhook of customer B", "another webhook of B"]])
+def test_cross_customer_replay_is_refused_by_vaultody_mode(expected):
+    with pytest.raises(WebhookSignatureError) as raised:
+        verify_webhook_delivery(_body(VALID), _REPLAYED, mode="vaultody", expected_webhook_ids=expected, **_AT_B)
+    assert (raised.value.reason, raised.value.scheme) == ("wrong_webhook", "vaultody")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        # No secret: the default mode needs one, as webhooks were checked before the Vaultody signature.
+        {},
+        {"mode": "either"},
+        {"expected_webhook_ids": "webhook of customer B"},
+        # Mode "vaultody" without the receiver's webhook ids, with or without a secret.
+        *({"mode": "vaultody", "expected_webhook_ids": ids, **secrets}
+          for ids in (None, [], (), "", [""], [None])
+          for secrets in ({}, {"secrets": "secret of customer B"})),
+    ],
+)
+def test_cross_customer_replay_needs_what_ties_a_delivery_to_its_receiver(options):
+    with pytest.raises(ConfigurationError):
+        verify_webhook_delivery(_body(VALID), _REPLAYED, **options, **_AT_B)
 
 
 def test_hmac_mode_ignores_the_vaultody_headers():
@@ -254,10 +320,10 @@ def test_a_signed_delivery_without_roots_is_a_setup_error():
     "options, error",
     [
         ({"mode": "strict"}, ValueError),
-        ({"tolerance_seconds": -1}, ValueError),
-        ({"tolerance_seconds": "300"}, TypeError),
-        ({"now": 1794201002000}, ValueError),
-        ({"expected_webhook_ids": []}, TypeError),
+        ({"secrets": SECRET, "tolerance_seconds": -1}, ValueError),
+        ({"secrets": SECRET, "tolerance_seconds": "300"}, TypeError),
+        ({"secrets": SECRET, "now": 1794201002000}, ValueError),
+        ({"secrets": SECRET, "expected_webhook_ids": []}, ConfigurationError),
         ({"mode": "either"}, ConfigurationError),
         ({"mode": "hmac"}, ConfigurationError),
         ({"mode": "vaultody", "secrets": [""]}, ConfigurationError),

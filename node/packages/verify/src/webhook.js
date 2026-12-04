@@ -15,14 +15,19 @@
  *        → the delivery.
  *    A delivery signed more than the tolerance (5 minutes by default) away from this machine's clock is refused.
  *
+ * The Vaultody signature does not name the receiver: a genuine delivery to one customer's webhook verifies just as
+ * well when it is sent on to another customer's endpoint within the tolerance. What ties a delivery to its receiver is
+ * X-Signature, made with that receiver's own secret, or the webhook id checked against the receiver's own ids. So
+ * every mode checks one of them.
+ *
  * verifyWebhookDelivery takes a mode:
- *  - `either` (the default when secrets are given): a delivery that carries any X-Vaultody-* header is judged by the
- *    Vaultody signature first. When that fails, X-Signature is checked: if it verifies, the delivery is accepted as
- *    `hmac` and the result's vaultodySignatureError says why the Vaultody signature failed; if not, the Vaultody
- *    failure is thrown. Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone
- *    would not, while a clock that is off or an ended certificate does not make a receiver miss deliveries. A
- *    delivery with none of those headers is judged by X-Signature;
- *  - `vaultody` (the default when no secret is given): the Vaultody signature only;
+ *  - `either` (the default; it needs the secrets): X-Signature must verify. A delivery that carries any X-Vaultody-*
+ *    header is judged by the Vaultody signature first: when that verifies and X-Signature does too, the delivery is
+ *    accepted as `vaultody`; when it fails but X-Signature verifies, it is accepted as `hmac` and the result's
+ *    vaultodySignatureError says why the Vaultody signature failed; when both fail, the Vaultody failure is thrown.
+ *    This accepts nothing the secret alone would not, while a clock that is off or an ended certificate does not
+ *    make a receiver miss deliveries. A delivery with none of those headers is judged by X-Signature;
+ *  - `vaultody`: the Vaultody signature only, for a receiver without the secret. It needs expectedWebhookIds;
  *  - `hmac`: X-Signature only.
  *
  * The Vaultody signature's checks run in a fixed order, shared with Vaultody's signer and the other language helpers.
@@ -53,7 +58,7 @@
  * 15. X-Vaultody-Signature is canonical base64 of 64 bytes and the Ed25519 signature verifies over the message
  *     rebuilt from the headers and the raw body, else `invalid`;
  * 16. the body is a JSON object whose webhookId and idempotencyKey equal the two headers, else `invalid`;
- * 17. with expectedWebhookIds given, the webhook id is one of them, else `wrong_webhook`.
+ * 17. with expectedWebhookIds given (always in mode `vaultody`), the webhook id is one of them, else `wrong_webhook`.
  *
  * Neither signature proves that a delivery is new: Vaultody retries a delivery that failed, and may deliver the same
  * event more than once. Before acting on an event, check whether it was acted on already (the README says how).
@@ -246,13 +251,18 @@ function readNow(now) {
     throw new TypeError('now must be Unix seconds (a number) or a Date');
 }
 
-function readExpectedWebhookIds(ids) {
+function readExpectedWebhookIds(ids, mode) {
     if (ids === undefined || ids === null) {
+        if (mode === 'vaultody') {
+            throw new ConfigurationError('mode "vaultody" needs expectedWebhookIds, the ids of your webhooks: the Vaultody signature does not name the receiver, so without them a genuine delivery for another webhook passes');
+        }
+
         return null;
     }
+    // Read as the secrets are: these ids are what ties a delivery to this receiver, so an empty list is a setup error.
     const list = Array.isArray(ids) ? ids : [ids];
     if (list.length === 0 || !list.every(id => typeof id === 'string' && id !== '')) {
-        throw new TypeError('expectedWebhookIds must be a webhook id, or a non-empty array of them');
+        throw new ConfigurationError('expectedWebhookIds must be a webhook id, or a non-empty array of them');
     }
 
     return list;
@@ -274,12 +284,12 @@ function readDeliveryOptions(options) {
 
     const { mode, secrets, roots, now, toleranceSeconds = DEFAULT_WEBHOOK_TOLERANCE_SECONDS, expectedWebhookIds } = options;
     const hasSecrets = secrets !== undefined && secrets !== null;
-    const chosen = mode === undefined || mode === null ? (hasSecrets ? 'either' : 'vaultody') : mode;
+    const chosen = mode === undefined || mode === null ? 'either' : mode;
     if (!WEBHOOK_MODES.includes(chosen)) {
         throw new TypeError(`mode must be one of ${WEBHOOK_MODES.join(', ')}`);
     }
     if (chosen !== 'vaultody' && !hasSecrets) {
-        throw new ConfigurationError(`mode "${chosen}" checks X-Signature, so it needs the webhook signing secret (secrets)`);
+        throw new ConfigurationError(`mode "${chosen}" checks X-Signature, so it needs the webhook signing secret (secrets); without one, pass mode "vaultody" with expectedWebhookIds`);
     }
     if (typeof toleranceSeconds !== 'number' || !Number.isFinite(toleranceSeconds) || toleranceSeconds < 0) {
         throw new TypeError('toleranceSeconds must be a non-negative number of seconds');
@@ -294,7 +304,7 @@ function readDeliveryOptions(options) {
         roots: parseRoots(roots),
         now: readNow(now),
         toleranceSeconds,
-        expectedWebhookIds: readExpectedWebhookIds(expectedWebhookIds),
+        expectedWebhookIds: readExpectedWebhookIds(expectedWebhookIds, chosen),
     };
 }
 
@@ -487,25 +497,26 @@ function checkVaultodySignature(body, headers, settings) {
  *
  * @param {Buffer|Uint8Array|ArrayBuffer|string} rawBody the body exactly as received (not parsed JSON)
  * @param {Object|Headers|Map} headers the request headers, names matched case-insensitively
- * @param {Object} [options]
- * @param {'either'|'vaultody'|'hmac'} [options.mode] 'either' when secrets are given, else 'vaultody'
+ * @param {Object} options
+ * @param {'either'|'vaultody'|'hmac'} [options.mode='either']
  * @param {string|string[]} [options.secrets] the webhook's signing secret for X-Signature, or the secrets accepted
- *        during a rotation, in order
+ *        during a rotation, in order; required in modes 'either' and 'hmac'
  * @param {string|Object|Array} [options.roots] root public keys to trust instead of the embedded ones (the roots of
  *        API responses: one chain of trust)
  * @param {number|Date} [options.now] the current time, as Unix seconds or a Date
  * @param {number} [options.toleranceSeconds=300] how far the delivery's signing time may be from this machine's clock
  * @param {string|string[]} [options.expectedWebhookIds] the ids of this receiver's webhooks; a delivery for another
- *        webhook is refused (wrong_webhook)
+ *        webhook is refused (wrong_webhook); required in mode 'vaultody'
  * @returns {{ valid: true, scheme: 'vaultody'|'hmac', secretIndex: number|null, webhookId: string|null,
  *            idempotencyKey: string|null, timestamp: number|null, rootId: string|null, webhookKeyId: string|null,
- *            podKeyId: string|null, vaultodySignatureError: WebhookSignatureError|null }} for 'hmac' secretIndex is
- *          set, and vaultodySignatureError when mode 'either' fell back from a Vaultody signature that failed; for
- *          'vaultody' everything but those two
+ *            podKeyId: string|null, vaultodySignatureError: WebhookSignatureError|null }} secretIndex is set whenever
+ *          X-Signature was checked (modes 'either' and 'hmac'); for 'vaultody' the signed ids, the timestamp and the
+ *          chain; vaultodySignatureError when mode 'either' fell back from a Vaultody signature that failed
  * @throws {WebhookSignatureError} the delivery fails verification; `scheme` says which signature was judged (in mode
- *         'either', the Vaultody signature's failure when X-Signature does not verify either)
- * @throws {ConfigurationError} no usable secret where the mode needs one, a malformed root, or a delivery with the
- *         Vaultody signature and no root keys
+ *         'either', the Vaultody signature's failure when X-Signature does not verify either, and X-Signature's
+ *         failure when only it fails)
+ * @throws {ConfigurationError} no usable secret where the mode needs one, no usable expectedWebhookIds in mode
+ *         'vaultody', a malformed root, or a delivery with the Vaultody signature and no root keys
  */
 function verifyWebhookDelivery(rawBody, headers, options) {
     const settings = readDeliveryOptions(options);
@@ -535,7 +546,11 @@ function verifyWebhookDelivery(rawBody, headers, options) {
         }
     }
 
-    return { valid: true, scheme: 'vaultody', secretIndex: null, ...signed, vaultodySignatureError: null };
+    // Mode "either": a genuine Vaultody signature may be on a delivery for another receiver, so X-Signature, made
+    // with this receiver's own secret, must verify as well.
+    const secretIndex = settings.mode === 'either' ? checkHmac(body, headers, settings.secrets) : null;
+
+    return { valid: true, scheme: 'vaultody', secretIndex, ...signed, vaultodySignatureError: null };
 }
 
 /** X-Signature, then expectedWebhookIds against the body, as the result of verifyWebhookDelivery. */

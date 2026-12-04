@@ -91,10 +91,11 @@ The SDKs share more than the vectors below ([`docs/vault-keys-file.md`](docs/vau
   operation; a read signed again gets a new nonce
   (`retry-v1.json`, `nonce`). The one exception: the single immediate retry after `address_derivation_conflict`
   or `vault_accounts_creation_failed`, where nothing was executed, gets a new nonce and the same body.
-- **Webhook verification** (`webhooks.verify`): the same modes, `either` (the default with a webhook secret: the
-  Vaultody signature `X-Vaultody-*` when the delivery carries any of its headers, falling back to a valid `X-Signature`
-  with `vaultodySignatureError` and one warning when it fails, else `X-Signature`), `vaultody` (the default without a
-  secret; no fallback) and `hmac`; the same options (tolerance, 300 seconds by
+- **Webhook verification** (`webhooks.verify`): the same modes, `either` (the default; it needs the webhook secret:
+  `X-Signature` must verify, and the Vaultody signature `X-Vaultody-*` is checked first when the delivery carries any
+  of its headers, falling back to `X-Signature` with `vaultodySignatureError` and one warning when it fails),
+  `vaultody` (no secret, no fallback; the expected webhook ids are required, as the Vaultody signature does not name
+  the receiver) and `hmac`; the same options (tolerance, 300 seconds by
   default; the expected webhook ids; the roots, the client's `roots` for a client); the same reasons, in the same order
   (`webhook-v1.json`, `webhook-signing-v1.json`). The Vaultody signature is checked against the response-signing roots:
   one chain of trust, no second root.

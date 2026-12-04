@@ -14,15 +14,20 @@
 
   A delivery signed more than the tolerance (5 minutes by default) away from this machine's clock is refused.
 
+The Vaultody signature does not name the receiver: a genuine delivery to one customer's webhook verifies just as well
+when it is sent on to another customer's endpoint within the tolerance. What ties a delivery to its receiver is
+X-Signature, made with that receiver's own secret, or the webhook id checked against the receiver's own ids. So every
+mode checks one of them.
+
 ``verify_webhook_delivery`` takes a mode:
 
-- ``either`` (the default when secrets are given): a delivery that carries any X-Vaultody-* header is judged by the
-  Vaultody signature first. When that fails, X-Signature is checked: if it verifies, the delivery is accepted as
-  ``hmac`` and the result's ``vaultody_signature_error`` says why the Vaultody signature failed; if not, the Vaultody
-  failure is raised. Whoever holds the secret can sign X-Signature anyway, so this accepts nothing the secret alone
-  would not, while a clock that is off or an ended certificate does not make a receiver miss deliveries. A delivery
-  with none of those headers is judged by X-Signature;
-- ``vaultody`` (the default when no secret is given): the Vaultody signature only;
+- ``either`` (the default; it needs the secrets): X-Signature must verify. A delivery that carries any X-Vaultody-*
+  header is judged by the Vaultody signature first: when that verifies and X-Signature does too, the delivery is
+  accepted as ``vaultody``; when it fails but X-Signature verifies, it is accepted as ``hmac`` and the result's
+  ``vaultody_signature_error`` says why the Vaultody signature failed; when both fail, the Vaultody failure is raised.
+  This accepts nothing the secret alone would not, while a clock that is off or an ended certificate does not make a
+  receiver miss deliveries. A delivery with none of those headers is judged by X-Signature;
+- ``vaultody``: the Vaultody signature only, for a receiver without the secret. It needs ``expected_webhook_ids``;
 - ``hmac``: X-Signature only.
 
 The Vaultody signature's checks run in the order of the Node helper (``@vaultody-com/verify/webhook``) and Vaultody's
@@ -40,7 +45,7 @@ import hmac
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from cryptography.exceptions import InvalidSignature
@@ -142,11 +147,11 @@ class WebhookVerification:
 class WebhookDeliveryVerification:
     """A delivery that checked out, and which signature passed.
 
-    ``scheme`` is ``"vaultody"`` or ``"hmac"``. For ``"hmac"`` ``secret_index`` is set (the first configured secret
-    that matched), and ``vaultody_signature_error`` when mode ``either`` accepted X-Signature after the Vaultody
-    signature failed: the WebhookSignatureError it failed with. For ``"vaultody"`` everything but those two: the
-    signed ``webhook_id`` and ``idempotency_key``, the ``timestamp`` of this attempt, and the ``root_id``,
-    ``webhook_key_id`` and ``pod_key_id`` of the certificate chain.
+    ``scheme`` is ``"vaultody"`` or ``"hmac"``. ``secret_index`` (the first configured secret that matched) is set
+    whenever X-Signature was checked (modes ``either`` and ``hmac``). For ``"vaultody"``: the signed ``webhook_id`` and
+    ``idempotency_key``, the ``timestamp`` of this attempt, and the ``root_id``, ``webhook_key_id`` and ``pod_key_id``
+    of the certificate chain. ``vaultody_signature_error`` when mode ``either`` accepted X-Signature after the Vaultody
+    signature failed: the WebhookSignatureError it failed with.
     """
 
     valid: bool
@@ -386,14 +391,20 @@ def _check_vaultody_signature(body, headers, parsed_roots, now, tolerance_second
     )
 
 
-def _read_expected_webhook_ids(ids):
+def _read_expected_webhook_ids(ids, mode):
     if ids is None:
+        if mode == "vaultody":
+            raise ConfigurationError(
+                'mode "vaultody" needs expected_webhook_ids, the ids of your webhooks: the Vaultody signature does not '
+                "name the receiver, so without them a genuine delivery for another webhook passes"
+            )
         return None
+    # Read as the secrets are: these ids are what ties a delivery to this receiver, so an empty list is a setup error.
     candidates = (ids,) if isinstance(ids, str) else ids
     if not isinstance(candidates, (list, tuple, set, frozenset)) or not candidates or not all(
         isinstance(webhook_id, str) and webhook_id for webhook_id in candidates
     ):
-        raise TypeError("expected_webhook_ids must be a webhook id, or a non-empty list of them")
+        raise ConfigurationError("expected_webhook_ids must be a webhook id, or a non-empty list of them")
     return tuple(candidates)
 
 
@@ -412,29 +423,33 @@ def verify_webhook_delivery(
 
     :param raw_body: the body exactly as received, ``bytes`` (``str`` is taken as UTF-8); never parsed JSON
     :param headers: the request headers, a dict or any Mapping; names are matched case-insensitively
-    :param mode: ``"either"`` (the default with secrets), ``"vaultody"`` (the default without) or ``"hmac"``
-    :param secrets: the webhook's signing secret for X-Signature, or the secrets accepted during a rotation, in order
+    :param mode: ``"either"`` (the default), ``"vaultody"`` or ``"hmac"``
+    :param secrets: the webhook's signing secret for X-Signature, or the secrets accepted during a rotation, in order;
+        required in modes ``either`` and ``hmac``
     :param roots: the roots to trust instead of the embedded ones, as ``verify_response`` takes them (the roots of API
         responses: one chain of trust)
     :param now: the current time in Unix seconds, for tests; defaults to the system clock
     :param tolerance_seconds: how far the delivery's signing time may be from the local clock (300)
     :param expected_webhook_ids: the ids of this receiver's webhooks; a delivery for another one is refused
-        (``wrong_webhook``)
+        (``wrong_webhook``); required in mode ``vaultody``
     :returns: WebhookDeliveryVerification
     :raises WebhookSignatureError: the delivery is not proven to come from Vaultody; ``.reason`` says why and
         ``.scheme`` which signature was judged (in mode ``either``, the Vaultody signature's failure when X-Signature
-        does not verify either)
-    :raises ConfigurationError: no usable secret where the mode needs one, a malformed root, or a delivery with the
-        Vaultody signature and no root keys
+        does not verify either, and X-Signature's failure when only it fails)
+    :raises ConfigurationError: no usable secret where the mode needs one, no usable ``expected_webhook_ids`` in mode
+        ``vaultody``, a malformed root, or a delivery with the Vaultody signature and no root keys
     :raises TypeError, ValueError: an argument of the wrong type or value
     """
     has_secrets = secrets is not None
     if mode is None:
-        mode = "either" if has_secrets else "vaultody"
+        mode = "either"
     if mode not in MODES:
         raise ValueError("mode must be one of {}".format(", ".join(MODES)))
     if mode != "vaultody" and not has_secrets:
-        raise ConfigurationError('mode "{}" checks X-Signature, so it needs the webhook signing secret (secrets=)'.format(mode))
+        raise ConfigurationError(
+            'mode "{}" checks X-Signature, so it needs the webhook signing secret (secrets=); without one, pass '
+            'mode="vaultody" with expected_webhook_ids'.format(mode)
+        )
     # Read even where the mode does not use them, so a wrong secret is reported at once.
     candidates = _read_secrets(secrets) if has_secrets else None
     # Parsed now, so a malformed root is reported at once; a root is required only once a delivery turns out to carry
@@ -449,7 +464,7 @@ def verify_webhook_delivery(
         raise ValueError("now must be Unix seconds; this looks like milliseconds")
     if tolerance_seconds < 0:
         raise ValueError("tolerance_seconds must not be negative")
-    expected = _read_expected_webhook_ids(expected_webhook_ids)
+    expected = _read_expected_webhook_ids(expected_webhook_ids, mode)
     body = _as_body(raw_body)
     _require_headers(headers)
 
@@ -457,7 +472,7 @@ def verify_webhook_delivery(
         return _hmac_result(body, headers, candidates, expected, None)
 
     try:
-        return _check_vaultody_signature(body, headers, parsed_roots, now, tolerance_seconds, expected)
+        signed = _check_vaultody_signature(body, headers, parsed_roots, now, tolerance_seconds, expected)
     except WebhookSignatureError as failure:
         if mode != "either":
             raise
@@ -467,6 +482,11 @@ def verify_webhook_delivery(
             return _hmac_result(body, headers, candidates, expected, failure)
         except WebhookSignatureError:
             raise failure from None
+    if mode == "either":
+        # A genuine Vaultody signature may be on a delivery for another receiver, so X-Signature, made with this
+        # receiver's own secret, must verify as well.
+        return replace(signed, secret_index=_check_hmac(body, headers, candidates))
+    return signed
 
 
 def _hmac_result(body, headers, secrets, expected, vaultody_signature_error):

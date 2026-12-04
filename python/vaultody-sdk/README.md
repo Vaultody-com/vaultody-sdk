@@ -228,7 +228,8 @@ two-space indent) atomically, and a change holds `<file>.lock`, created exclusiv
 
 ```python
 event = vaultody_sdk.webhooks.verify(raw_body, request.headers, [new_secret, old_secret])
-event = client.webhooks.verify(raw_body, request.headers)    # the Vaultody signature only, against the client's roots
+# The Vaultody signature only, against the client's roots: no secret, but your webhook ids
+event = client.webhooks.verify(raw_body, request.headers, mode="vaultody", expected_webhook_ids=[my_webhook_id])
 event.event, event.item, event.scheme
 ```
 
@@ -241,24 +242,30 @@ idempotency key and a hash of the body. `client.webhooks.verify` checks it again
 production root unless you set them); the module function against the embedded root, or `roots=`. `X-Signature`
 (`webhook-v1.json`) is an HMAC with the webhook's signing secret; several secrets cover a rotation.
 
-- `mode="either"` (the default when secrets are given): a delivery that carries any `X-Vaultody-*` header is judged by
-  the Vaultody signature first. If that fails but `X-Signature` verifies, the delivery is accepted as `"hmac"`, with
-  `event.vaultody_signature_error` (the `WebhookSignatureError` the Vaultody signature failed with) and one warning on
-  the `vaultody_sdk` logger; if `X-Signature` fails too, the Vaultody failure is raised. A delivery with none of those
-  headers is judged by `X-Signature`. `mode="vaultody"` (the default without secrets): the Vaultody signature only,
-  never a fallback. `mode="hmac"`: `X-Signature` only.
+The Vaultody signature does not name the receiver: a genuine delivery to another customer's webhook, sent on to your
+endpoint within `tolerance_seconds`, verifies too. So every mode checks what ties a delivery to you: `X-Signature` with
+your secret, or the webhook id against your own.
+
+- `mode="either"` (the default) needs the secrets (`vaultody_verify.ConfigurationError` without, as before the
+  Vaultody signature). `X-Signature` must verify. A delivery that carries any `X-Vaultody-*` header is judged by the
+  Vaultody signature first: if it verifies too, the delivery is accepted as `"vaultody"`; if it fails, as `"hmac"`,
+  with `event.vaultody_signature_error` (the `WebhookSignatureError` the Vaultody signature failed with) and one warning
+  on the `vaultody_sdk` logger; if `X-Signature` fails too, the Vaultody failure is raised. `mode="vaultody"`: the
+  Vaultody signature only, never a fallback, for a receiver without the secret; it needs `expected_webhook_ids`
+  (`vaultody_verify.ConfigurationError` without, or with an empty list). `mode="hmac"`: `X-Signature` only.
 - Why `either` falls back: with the secret a delivery can be signed anyway, so the fallback accepts nothing the secret
   alone would not, while a receiver's clock that is off or an ended certificate on Vaultody's side does not make it miss
-  deliveries. Use `mode="vaultody"` to accept the Vaultody signature only.
+  deliveries.
 - `tolerance_seconds` (300): a delivery signed further from your clock is refused (`stale`). `expected_webhook_ids`:
-  refuse a delivery for a webhook that is not yours (`wrong_webhook`). Also `roots` and `now`.
+  refuse a delivery for a webhook that is not yours (`wrong_webhook`); required with `mode="vaultody"`. Also `roots`
+  and `now`.
 - `event.scheme` is the signature that passed: `"vaultody"` (with `event.timestamp`, when this attempt was signed) or
-  `"hmac"` (with `event.secret_index`, the secret that matched).
+  `"hmac"`. `event.secret_index` is the secret that matched, whenever `X-Signature` was checked.
 
 A bad signature raises `vaultody_sdk.WebhookSignatureError` with `scheme` and `reason` (`vaultody`: `missing`,
 `invalid`, `unsupported_version`, `unknown_root`, `expired`, `stale`, `wrong_webhook`; `hmac`: `missing`, `malformed`,
-`mismatch`, `wrong_webhook`), a signed body that is no event `WebhookPayloadError`, a missing secret or root
-`vaultody_verify.ConfigurationError`.
+`mismatch`, `wrong_webhook`), a signed body that is no event `WebhookPayloadError`, a missing secret, webhook ids or
+root `vaultody_verify.ConfigurationError`.
 
 Neither signature proves that a delivery is new: Vaultody retries a delivery that failed and may deliver the same
 event more than once. Keep the `(webhook_id, idempotency_key)` of each delivery you acted on for at least

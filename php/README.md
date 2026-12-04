@@ -73,16 +73,22 @@ $page->items; $page->hasMore; $next = $page->nextPage();
   root as API responses signs the time of the attempt, the webhook id, the idempotency key and a hash of the body) and
   is checked against the client's `roots` (the embedded production root unless you set them); `X-Signature`
   (`webhook-v1.json`) is an HMAC with the webhook's signing secret (several secrets cover a rotation; `null` for none).
-  `'mode' => 'either'` (the default with a secret): a delivery that carries any `X-Vaultody-*` header is judged by the
-  Vaultody signature first; if that fails but `X-Signature` verifies, it is accepted as `hmac`, with
-  `$event->vaultodySignatureError` and one warning through the client's `logger` (else `error_log()`), and if
-  `X-Signature` fails too the Vaultody failure is thrown; one with none of those headers by `X-Signature`. With the
-  secret a delivery can be signed anyway, so the fallback accepts nothing the secret alone would not, while a receiver's
-  clock that is off or an ended certificate on Vaultody's side does not make it miss deliveries. `'vaultody'` (the
-  default without a secret): the Vaultody signature only, never a fallback. `'hmac'`: `X-Signature` only.
+  The Vaultody signature does not name the receiver: a genuine delivery to another customer's webhook, sent on to your
+  endpoint within the tolerance, verifies too. So every mode checks what ties a delivery to you: `X-Signature` with
+  your secret, or the webhook id against your own.
+  `'mode' => 'either'` (the default) needs the secret (`ConfigurationError` without, as before the Vaultody
+  signature): `X-Signature` must verify. A delivery that carries any `X-Vaultody-*` header is judged by the Vaultody
+  signature first: if it verifies too, it is accepted as `vaultody`; if it fails, as `hmac`, with
+  `$event->vaultodySignatureError` and one warning through the client's `logger` (else `error_log()`); if
+  `X-Signature` fails too the Vaultody failure is thrown. With the secret a delivery can be signed anyway, so the
+  fallback accepts nothing the secret alone would not, while a receiver's clock that is off or an ended certificate on
+  Vaultody's side does not make it miss deliveries. `'vaultody'`: the Vaultody signature only, never a fallback, for a
+  receiver without the secret; it needs `'expectedWebhookIds'` (`ConfigurationError` without, or with an empty list).
+  `'hmac'`: `X-Signature` only.
   `'toleranceSeconds'` (300): a delivery signed further from your clock is refused (`stale`); `'expectedWebhookIds'`:
-  refuse a delivery for a webhook that is not yours (`wrong_webhook`); also `'roots'` and `'now'`. `$event->scheme` is
-  the signature that passed (`vaultody` with `$event->timestamp`, or `hmac` with `$event->secretIndex`). A bad signature
+  refuse a delivery for a webhook that is not yours (`wrong_webhook`), required with `'vaultody'`; also `'roots'` and
+  `'now'`. `$event->scheme` is the signature that passed (`vaultody` with `$event->timestamp`, or `hmac`);
+  `$event->secretIndex` the secret that matched, whenever `X-Signature` was checked. A bad signature
   throws `WebhookSignatureError` with `$scheme` and `$reason` (`vaultody`: `missing`, `invalid`, `unsupported_version`,
   `unknown_root`, `expired`, `stale`, `wrong_webhook`; `hmac`: `missing`, `malformed`, `mismatch`, `wrong_webhook`), a
   signed body that is no event `WebhookPayloadError`. Neither signature proves that a delivery is new: Vaultody retries
@@ -253,8 +259,11 @@ $vaultody = new Vaultody\Sdk\Vaultody([
     'logger' => $psr3Logger,    // optional: any object with warning(string $message)
 ]);
 
-$event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), getenv('VAULTODY_WEBHOOK_SECRET'), [
-    'expectedWebhookIds' => [getenv('VAULTODY_WEBHOOK_ID')],    // optional
+$event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), getenv('VAULTODY_WEBHOOK_SECRET'));
+// or, without the secret: the Vaultody signature only, for your own webhooks
+$event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), null, [
+    'mode' => 'vaultody',
+    'expectedWebhookIds' => [getenv('VAULTODY_WEBHOOK_ID')],
 ]);
 ```
 
