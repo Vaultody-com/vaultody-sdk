@@ -6,6 +6,33 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Unreleased
 
+- Webhook deliveries signed by Vaultody (`X-Vaultody-*`, `test-vectors/webhook-signing-v1.json`) are verified in Node.js,
+  Python and PHP, next to `X-Signature`. The signature needs no secret: a webhook key in an HSM, certified by the
+  embedded response-signing root (one chain of trust, no new root), certifies a signer key that signs the time of each
+  delivery attempt, the webhook id, the idempotency key and a hash of the raw body.
+  - The signature does not name the receiver: a genuine delivery to one customer's webhook verifies just as well when
+    it is sent on to another customer's endpoint within the tolerance. So every mode checks what ties a delivery to its
+    receiver: `X-Signature` with the receiver's own secret, or the webhook id against the receiver's own ids.
+  - `webhooks.verify(rawBody, headers, secrets?, options?)` takes a mode: `either` (the default; it needs the secret,
+    and without one fails with `ConfigurationError` as before: `X-Signature` must verify; a delivery that carries any
+    `X-Vaultody-*` header is judged by that signature first, and accepted as `vaultody` when both verify; if the
+    Vaultody signature fails, the delivery is accepted as `hmac`, with `vaultodySignatureError` (Python
+    `vaultody_signature_error`) and a warning through the client's logger saying why; if `X-Signature` fails too, the
+    Vaultody failure is raised), `vaultody` (no secret, no fallback; `expectedWebhookIds`, Python
+    `expected_webhook_ids`, is required, `ConfigurationError` without or with an empty list) and `hmac`. With the
+    secret a delivery can be signed anyway, so the fallback accepts nothing the secret alone would not, while a clock
+    that is off or an ended certificate does not make a receiver miss deliveries.
+  - A delivery signed more than `toleranceSeconds` (Python `tolerance_seconds`, default 300) from the receiver's clock
+    is refused as `stale`; `expectedWebhookIds` refuses one for another webhook (`wrong_webhook`). The new reasons are
+    `invalid`, `unsupported_version`, `unknown_root`, `expired`, `stale` and `wrong_webhook`; `WebhookSignatureError`
+    carries `scheme` (`vaultody` or `hmac`), and the event carries `scheme`, `timestamp` and `secretIndex` (`null`
+    when `X-Signature` was not checked, in mode `vaultody`).
+  - A client checks the signature against its `roots` option when given. A webhook key certificate valid for more than
+    2 years, or a signer certificate valid for more than 3600 seconds, is refused (`invalid`), as is an API response
+    certificate.
+  - The verification packages: `verifyWebhookDelivery` (`@vaultody-com/verify`), `verify_webhook_delivery`
+    (`vaultody-verify`), `Verify\Webhook::verifyDelivery` (PHP).
+
 ## 0.9.0-rc.2
 
 The second release candidate: `0.9.0-rc.1` with upper bounds on the Python dependencies, so pip no longer takes the

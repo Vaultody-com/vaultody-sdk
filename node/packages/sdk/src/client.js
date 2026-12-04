@@ -24,7 +24,7 @@ const { readConfiguredPins } = require('./vaultKeys');
 const { prepareSigner } = require('./signer');
 const { Page, Pager, pagingOf } = require('./page');
 const { paginate } = require('./pagination');
-const { verifyWebhook } = require('./webhooks');
+const { verifyWebhookWarning } = require('./webhooks');
 const { validateParams } = require('./params');
 const { NAMESPACES } = require('./api');
 const { securityEvent } = require('./securityEvents');
@@ -177,7 +177,9 @@ class Vaultody {
      * @param {function(Object): void} [options.onSecurityEvent] pins, the latch, refused responses and
      *        addresses, the alarm; never carries a secret or an xpub
      * @param {{ warn: function(string): void }} [options.logger] default process.emitWarning
-     * @param {string|string[]} [options.webhookSecrets] for webhooks.verify
+     * @param {string|string[]} [options.webhookSecrets] for webhooks.verify: the webhook signing secrets X-Signature is
+     *        checked with. Without them webhooks.verify needs a secret in each call, or mode 'vaultody' with
+     *        expectedWebhookIds
      * @param {*} [options.dispatcher] passed to fetch: a proxy, or a custom CA (TLS checks can't be switched off)
      */
     constructor(options = {}) {
@@ -365,19 +367,27 @@ class Vaultody {
 
         this.webhooks = Object.freeze({
             /**
-             * Verifies a webhook delivery and reads its event (webhooks.js).
+             * Verifies a webhook delivery and reads its event (webhooks.js). The Vaultody signature is checked against
+             * this client's roots: the roots option when given (test environments), else the embedded ones. A Vaultody
+             * signature that failed where mode 'either' accepted X-Signature instead is warned about through the logger.
              *
              * @param {Buffer|Uint8Array|ArrayBuffer|string} rawBody
              * @param {Object|Headers|Map} headers
-             * @param {string|string[]} [secrets] the client's webhookSecrets when not given
+             * @param {string|string[]} [secrets] the client's webhookSecrets when not given; with neither, only mode
+             *        'vaultody' (with expectedWebhookIds) can be used
+             * @param {{ mode?: 'either'|'vaultody'|'hmac', roots?: *, now?: number|Date, toleranceSeconds?: number,
+             *           expectedWebhookIds?: string|string[] }} [options] as verifyWebhook takes them
              */
-            verify: (rawBody, headers, secrets) => {
-                const use = secrets === undefined ? this.#webhookSecrets : secrets;
-                if (use === undefined) {
-                    throw configError('invalid_webhook_secret', 'pass the webhook signing secret, or set webhookSecrets on the client');
+            verify: (rawBody, headers, secrets, options) => {
+                const use = secrets === undefined || secrets === null ? this.#webhookSecrets : secrets;
+                const settings = options === undefined || options === null ? {} : options;
+                if (!isObject(settings)) {
+                    return verifyWebhookWarning(warn, rawBody, headers, use, settings);
                 }
+                // A call's own roots win; without them (or with null), the client's.
+                const roots = settings.roots === undefined || settings.roots === null ? verifyRoots : settings.roots;
 
-                return verifyWebhook(rawBody, headers, use);
+                return verifyWebhookWarning(warn, rawBody, headers, use, { ...settings, ...(roots === undefined || roots === null ? {} : { roots }) });
             },
         });
     }

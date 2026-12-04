@@ -98,7 +98,8 @@ class AsyncVaultody:
         self._http = httpx.AsyncClient(**http_options(timeout, verify, proxy, transport, httpx.AsyncBaseTransport))
         # Held only around the token arithmetic, never across an await.
         self._limiter_lock = threading.Lock()
-        self.webhooks = Webhooks()
+        # The Vaultody signature on webhook deliveries is certified through the same roots as responses.
+        self.webhooks = Webhooks(roots=self._core._roots)
         self.vaults = AsyncVaults(self)
         self.vault_accounts = AsyncVaultAccounts(self)
         self.assets_addresses = AsyncAssetsAddresses(self)

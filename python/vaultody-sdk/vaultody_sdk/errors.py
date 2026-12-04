@@ -202,10 +202,13 @@ class ResponseVerificationError(VaultodyError):
 
 
 class WebhookSignatureError(VaultodyError, _VerifyWebhookSignatureError):
-    """A webhook delivery's X-Signature does not check out: treat its body as untrusted and do not act on it.
+    """A webhook delivery's signature does not check out: treat its body as untrusted and do not act on it.
 
-    ``reason`` is ``missing``, ``malformed`` or ``mismatch``. A VaultodyError, as in Node and PHP; it is also
-    the vaultody_verify.WebhookSignatureError it reports, so code that catches that one still does.
+    ``scheme`` is the signature that was judged: ``"vaultody"`` (the X-Vaultody-* headers; ``reason``
+    ``missing``, ``invalid``, ``unsupported_version``, ``unknown_root``, ``expired``, ``stale`` or
+    ``wrong_webhook``) or ``"hmac"`` (X-Signature; ``missing``, ``malformed``, ``mismatch`` or ``wrong_webhook``).
+    A VaultodyError, as in Node and PHP; it is also the vaultody_verify.WebhookSignatureError it reports, so
+    code that catches that one still does.
     """
 
 

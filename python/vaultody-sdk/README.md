@@ -228,17 +228,50 @@ two-space indent) atomically, and a change holds `<file>.lock`, created exclusiv
 
 ```python
 event = vaultody_sdk.webhooks.verify(raw_body, request.headers, [new_secret, old_secret])
-event.event, event.item
+# The Vaultody signature only, against the client's roots: no secret, but your webhook ids
+event = client.webhooks.verify(raw_body, request.headers, mode="vaultody", expected_webhook_ids=[my_webhook_id])
+event.event, event.item, event.scheme
 ```
 
 The raw body only; a typed event (`OutgoingTransactionEvent`, `IncomingTransactionEvent`,
 `IncomingTransactionRevertedEvent`, or `UnknownWebhookEvent` for an event this version does not know).
-Also `client.webhooks.verify`. A bad signature raises `vaultody_sdk.WebhookSignatureError` (`reason`:
-`missing`, `malformed`, `mismatch`), a signed body that is no event `WebhookPayloadError`.
 
-The scheme has no timestamp, and Vaultody may deliver the same event more than once. Before you act on an
-event, check whether you already acted on it, keyed on what the event is about, as the developer docs'
-Webhook Notifications page says:
+Vaultody signs each delivery twice. The Vaultody signature (`X-Vaultody-*`, `webhook-signing-v1.json`) needs no
+secret: a key certified through the same root as API responses signs the time of the attempt, the webhook id, the
+idempotency key and a hash of the body. `client.webhooks.verify` checks it against the client's `roots` (the embedded
+production root unless you set them); the module function against the embedded root, or `roots=`. `X-Signature`
+(`webhook-v1.json`) is an HMAC with the webhook's signing secret; several secrets cover a rotation.
+
+The Vaultody signature does not name the receiver: a genuine delivery to another customer's webhook, sent on to your
+endpoint within `tolerance_seconds`, verifies too. So every mode checks what ties a delivery to you: `X-Signature` with
+your secret, or the webhook id against your own.
+
+- `mode="either"` (the default) needs the secrets (`vaultody_verify.ConfigurationError` without, as before the
+  Vaultody signature). `X-Signature` must verify. A delivery that carries any `X-Vaultody-*` header is judged by the
+  Vaultody signature first: if it verifies too, the delivery is accepted as `"vaultody"`; if it fails, as `"hmac"`,
+  with `event.vaultody_signature_error` (the `WebhookSignatureError` the Vaultody signature failed with) and one warning
+  on the `vaultody_sdk` logger; if `X-Signature` fails too, the Vaultody failure is raised. `mode="vaultody"`: the
+  Vaultody signature only, never a fallback, for a receiver without the secret; it needs `expected_webhook_ids`
+  (`vaultody_verify.ConfigurationError` without, or with an empty list). `mode="hmac"`: `X-Signature` only.
+- Why `either` falls back: with the secret a delivery can be signed anyway, so the fallback accepts nothing the secret
+  alone would not, while a receiver's clock that is off or an ended certificate on Vaultody's side does not make it miss
+  deliveries.
+- `tolerance_seconds` (300): a delivery signed further from your clock is refused (`stale`). `expected_webhook_ids`:
+  refuse a delivery for a webhook that is not yours (`wrong_webhook`); required with `mode="vaultody"`. Also `roots`
+  and `now`.
+- `event.scheme` is the signature that passed: `"vaultody"` (with `event.timestamp`, when this attempt was signed) or
+  `"hmac"`. `event.secret_index` is the secret that matched, whenever `X-Signature` was checked.
+
+A bad signature raises `vaultody_sdk.WebhookSignatureError` with `scheme` and `reason` (`vaultody`: `missing`,
+`invalid`, `unsupported_version`, `unknown_root`, `expired`, `stale`, `wrong_webhook`; `hmac`: `missing`, `malformed`,
+`mismatch`, `wrong_webhook`), a signed body that is no event `WebhookPayloadError`, a missing secret, webhook ids or
+root `vaultody_verify.ConfigurationError`.
+
+Neither signature proves that a delivery is new: Vaultody retries a delivery that failed and may deliver the same
+event more than once. Keep the `(webhook_id, idempotency_key)` of each delivery you acted on for at least
+`tolerance_seconds` and skip a repeat; record it only after acting, so a delivery that failed is still taken when it
+comes again. Before you act on an event, also check whether you already acted on it, keyed on what the event is about,
+as the developer docs' Webhook Notifications page says:
 
 - outgoing transaction events: `event.item["requestId"]` and `event.event`;
 - incoming transaction events: `event.item["transactionId"]`, `event.item["address"]`, `event.event` and
@@ -260,7 +293,7 @@ The SDK stores nothing.
 | `pagination.py` | `Pages`, `AsyncPages` | `pagination-v1.json` |
 | `request_target.py` | the request target | `path-encoding-v1.json` |
 | `transport_errors.py` | may an httpx error's request have been sent | `transport-errors-v1.json` |
-| `webhooks.py` | `verify` → typed event | `webhook-v1.json` |
+| `webhooks.py` | `verify` → typed event | `webhook-v1.json`, `webhook-signing-v1.json` |
 | `_operations.py` | the operation table: where each parameter goes, retry class, paging; the argument checks | |
 | `_resources.py` | the API methods of both clients, one namespace per docs group | |
 | `models.py` | the request and answer `TypedDict`s of every operation | |

@@ -33,6 +33,7 @@ $tests['webhooks: a verified delivery becomes a typed event, with its delivery f
     check($event->idempotencyKey === '1f232491a0f5b5e32165546e80c36c9f8046f6581eca26c62542dbc8ec4f0fa1', 'idempotency key');
     check($event->webhookId === '68516e9c6620b0a4790ed541' && $event->apiVersion === '2026-03-20', 'webhook id and version');
     check($event->item['transactionType'] === 'COIN', 'item');
+    check($event->scheme === 'hmac' && $event->timestamp === null && $event->secretIndex === 0, 'X-Signature passed');
 };
 
 $tests['webhooks: an unknown event is returned as such, a reverted deposit is known, a bad signature is an error'] = static function (): void {
@@ -46,6 +47,11 @@ $tests['webhooks: an unknown event is returned as such, a reverted deposit is kn
     check((new Webhooks())->verify($reverted, $sign($reverted), ['old', $secret])->secretIndex === 1, 'rotation');
     check(thrown(static fn () => (new Webhooks())->verify($reverted . ' ', $sign($reverted), $secret), WebhookSignatureError::class)->reason === 'mismatch', 'tampered');
     check(thrown(static fn () => (new Webhooks())->verify($reverted, [], $secret), WebhookSignatureError::class)->reason === 'missing', 'missing');
+    // Without a secret it is a setup error, as before the Vaultody signature; mode "vaultody" refuses X-Signature
+    // alone.
+    thrown(static fn () => (new Webhooks())->verify($reverted, $sign($reverted)), SdkConfigurationError::class);
+    $error = thrown(static fn () => (new Webhooks())->verify($reverted, $sign($reverted), null, ['mode' => 'vaultody', 'expectedWebhookIds' => 'h']), WebhookSignatureError::class);
+    check($error->reason === 'missing' && $error->scheme === 'vaultody', 'vaultody mode');
     thrown(static fn () => (new Webhooks())->verify($reverted, $sign($reverted), []), SdkConfigurationError::class);
     thrown(static fn () => (new Webhooks())->verify('[1]', $sign('[1]'), $secret), WebhookPayloadError::class);
     thrown(static fn () => (new Webhooks())->verify('not json', $sign('not json'), $secret), WebhookPayloadError::class);

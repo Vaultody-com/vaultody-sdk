@@ -20,7 +20,13 @@ from .keys import (
     verify_keypair_request,
 )
 from .response import VerificationResult, verify_requests_response, verify_response
-from .webhook import WebhookSignatureError, WebhookVerification, verify_webhook_signature
+from .webhook import (
+    WebhookDeliveryVerification,
+    WebhookSignatureError,
+    WebhookVerification,
+    verify_webhook_delivery,
+    verify_webhook_signature,
+)
 
 __version__ = "0.9.0rc2"
 
@@ -35,6 +41,7 @@ __all__ = [
     "UsageError",
     "VaultodyVerifyError",
     "VerificationResult",
+    "WebhookDeliveryVerification",
     "WebhookSignatureError",
     "WebhookVerification",
     "check_address",
@@ -52,5 +59,6 @@ __all__ = [
     "verify_keypair_request",
     "verify_requests_response",
     "verify_response",
+    "verify_webhook_delivery",
     "verify_webhook_signature",
 ]

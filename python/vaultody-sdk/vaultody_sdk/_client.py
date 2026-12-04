@@ -187,7 +187,8 @@ class Vaultody:
         )
         self._http = httpx.Client(**http_options(timeout, verify, proxy, transport, httpx.BaseTransport))
         self._limiter_lock = threading.Lock()
-        self.webhooks = Webhooks()
+        # The Vaultody signature on webhook deliveries is certified through the same roots as responses.
+        self.webhooks = Webhooks(roots=self._core._roots)
         self.vaults = Vaults(self)
         self.vault_accounts = VaultAccounts(self)
         self.assets_addresses = AssetsAddresses(self)

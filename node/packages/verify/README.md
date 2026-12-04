@@ -199,32 +199,99 @@ does, in time linear in its length.
 
 ## Webhook deliveries
 
+Vaultody signs every delivery in two ways:
+
+- **The Vaultody signature** (`X-Vaultody-*`): no secret needed. A key certified through the same root keys as API
+  responses signs the time of the delivery attempt, the webhook id, the idempotency key and a hash of the raw body.
+  A delivery signed more than 5 minutes from your clock is refused, so a captured delivery can't be sent again later.
+- **`X-Signature`**: HMAC-SHA256 over the raw body, keyed with the webhook's signing secret. It has no timestamp.
+
+The Vaultody signature does not name the receiver: a genuine delivery to another customer's webhook, sent on to your
+endpoint within 5 minutes, verifies too. So check `X-Signature` with your own secret (the default), or, without the
+secret, pass `mode: 'vaultody'` with your `expectedWebhookIds` (required there).
+
 ```js
-const { verifyWebhookSignature, WebhookSignatureError } = require('@vaultody-com/verify/webhook');
+const { verifyWebhookDelivery, WebhookSignatureError } = require('@vaultody-com/verify/webhook');
 
 app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
+    let verified;
     try {
-        verifyWebhookSignature(req.body, req.headers, [CURRENT_SECRET, PREVIOUS_SECRET]);
+        verified = verifyWebhookDelivery(req.body, req.headers, {
+            secrets: [CURRENT_SECRET, PREVIOUS_SECRET],
+            // or, without the secret: mode: 'vaultody', expectedWebhookIds: [MY_WEBHOOK_ID]
+        });
     } catch (error) {
         if (error instanceof WebhookSignatureError) {
-            return res.status(401).end();      // error.reason: missing, malformed or mismatch
+            return res.status(401).end();      // error.reason, error.scheme: see below
         }
         throw error;
     }
     const event = JSON.parse(req.body);         // parse only after it verified
-    // ...
+    // verified.scheme: 'vaultody' or 'hmac'
 });
 ```
 
-`X-Signature` must be exactly 64 lowercase hex characters of HMAC-SHA256 over the raw body, keyed with the
-signing secret. Several secrets cover a rotation; the result names the index of the one that matched.
+`verifyWebhookDelivery(rawBody, headers, options)` options:
 
-The scheme has no timestamp, and Vaultody may deliver the same event more than once. Before you act on an event,
-check whether you already acted on it, keyed on what the event is about, as the developer docs' Webhook
-Notifications page says: for outgoing transaction events `data.item.requestId` and `data.event`; for incoming
-ones `data.item.transactionId`, `data.item.address`, `data.event` and `data.item.currentConfirmations` (an
-internal transfer has no `transactionId`: use `data.item.parentTransactionId` and `data.item.operationId` in its
-place).
+| Option | Default | |
+|---|---|---|
+| `mode` | `'either'` | `'either'`: `X-Signature` must verify. A delivery that carries any `X-Vaultody-*` header is judged by the Vaultody signature first: if both verify it is accepted as `'vaultody'`; if the Vaultody signature fails but `X-Signature` verifies, as `'hmac'` with `vaultodySignatureError`; if both fail the Vaultody failure is thrown. One with none of those headers is judged by `X-Signature`. `'vaultody'`: the Vaultody signature only, never a fallback; needs `expectedWebhookIds`. `'hmac'`: `X-Signature` only |
+| `secrets` | none | the webhook signing secret for `X-Signature`, or several during a rotation; `either` and `hmac` need it (`ConfigurationError` without) |
+| `roots` | the embedded roots | the root keys to trust, as `verifyResponse` takes them (test environments) |
+| `toleranceSeconds` | `300` | how far the signing time may be from your clock |
+| `expectedWebhookIds` | none | your webhook ids: a delivery for another webhook is refused (`wrong_webhook`). Required in `'vaultody'` (`ConfigurationError` without, or with an empty list) |
+| `now` | the clock | Unix seconds or a `Date`, for tests |
+
+It returns `{ valid: true, scheme, secretIndex, webhookId, idempotencyKey, timestamp, rootId, webhookKeyId, podKeyId,
+vaultodySignatureError }`: `secretIndex` (the secret that matched) whenever `X-Signature` was checked; for
+`scheme: 'vaultody'` the signed ids, the timestamp and the chain; `vaultodySignatureError` (the `WebhookSignatureError`
+the Vaultody signature failed with) when `either` fell back. Log a fallback: it means your clock is off, or a
+certificate on Vaultody's side ended. Why `either` falls back at all: with the secret a delivery can be signed anyway,
+so the fallback accepts nothing the secret alone would not, while a receiver's clock that is off or an ended certificate
+on Vaultody's side does not make it miss deliveries. A failure throws `WebhookSignatureError` with `scheme` (the
+signature judged), `reason` and `detail`:
+
+| `reason` | |
+|---|---|
+| `missing` | `X-Signature`, or one of the six `X-Vaultody-*` headers, is absent or empty |
+| `malformed` | `X-Signature` is not 64 lowercase hex characters |
+| `mismatch` | no secret produces `X-Signature` over this body |
+| `invalid` | a malformed header or certificate, a certificate that is not for webhooks (an API response certificate, say), or a signature that does not match the body and headers |
+| `unsupported_version` | `X-Vaultody-Signature-Version` is not `1` |
+| `unknown_root` | the certificate chain starts at a root that is not trusted |
+| `expired` | signed outside a certificate's validity |
+| `stale` | signed more than `toleranceSeconds` from your clock: a delivery sent again, or a clock that is off |
+| `wrong_webhook` | for a webhook that is not in `expectedWebhookIds` |
+
+`verifyWebhookSignature(rawBody, headers, secrets)` checks `X-Signature` alone, as the `hmac` mode does.
+
+**Repeats.** Neither signature proves that a delivery is new: Vaultody retries a delivery that failed, and may deliver
+the same event more than once. Keep the `(webhookId, idempotencyKey)` of each delivery you acted on for at least the
+tolerance, and skip a repeat; record it only after acting, so a delivery that failed is still taken when it comes
+again. Before you act on an event, also check whether you already acted on it, keyed on what the event is about, as the
+developer docs' Webhook Notifications page says: for outgoing transaction events `data.item.requestId` and
+`data.event`; for incoming ones `data.item.transactionId`, `data.item.address`, `data.event` and
+`data.item.currentConfirmations` (an internal transfer has no `transactionId`: use `data.item.parentTransactionId` and
+`data.item.operationId` in its place).
+
+**The Vaultody signature on the wire** (`test-vectors/webhook-signing-v1.json`), for checking it without this package:
+
+| Header | Value |
+|---|---|
+| `X-Vaultody-Signature-Version` | `1` |
+| `X-Vaultody-Timestamp` | Unix seconds of this delivery attempt |
+| `X-Vaultody-Signature` | base64 Ed25519 signature over `vaultody-webhook-v1` `\n` timestamp `\n` webhookId `\n` idempotencyKey `\n` lowercase hex SHA-256 of the raw body (ASCII, no trailing newline; the URL is not signed) |
+| `X-Vaultody-Cert` | `base64(keyCert).base64(rootSig).base64(podCert).base64(keySig)`: two links in the form of `x-api-response-cert`, issuer first |
+| `X-Vaultody-Webhook-Id`, `X-Vaultody-Idempotency-Key` | the body's `webhookId` and `idempotencyKey`; they must match it |
+
+- `keyCert`: `vaultody-webhook-key-v1`, the root id, the webhook key (base64 of its P-256 SPKI DER, 91 bytes), its
+  key id (lowercase hex SHA-256 of that DER), notBefore and notAfter (at most 2 years apart), one per line.
+  `rootSig`: the root's ECDSA P-256 / SHA-256 signature (DER) over `keyCert`.
+- `podCert`: `vaultody-webhook-pod-key-v1`, the webhook key id, the signer's Ed25519 key (base64 of 32 bytes), its
+  key id (the first 32 hex characters of its SHA-256), notBefore and notAfter (at most 3600 seconds apart).
+  `keySig`: the webhook key's ECDSA P-256 / SHA-256 signature (DER) over `podCert`.
+- The root is one of the response-signing roots (`current`, `next`): there is no separate root for webhooks. The
+  timestamp must be inside both certificates' windows and within the tolerance of your clock.
 
 ## Vault addresses
 
@@ -251,6 +318,7 @@ node --test
 
 The tests run every case in `../../../test-vectors/v1.json`, `request-keypair-v1.json`,
 `keypair-challenge-v1.json`, `request-hmac-v2.json`, `request-full-v1.json`, `signing-keys-v1.json`,
-`p1363-der-v1.json` and `webhook-v1.json`, the vectors shared with the gateway and the other languages,
+`p1363-der-v1.json`, `webhook-v1.json` and `webhook-signing-v1.json`, the vectors shared with the gateway, Vaultody's
+webhook signer and the other languages,
 and each case must produce exactly its expected result. `test/package-exports.test.js` imports every export
 with `require()` and with ESM `import`. The `vaultody` command line is tested in `@vaultody-com/sdk`.

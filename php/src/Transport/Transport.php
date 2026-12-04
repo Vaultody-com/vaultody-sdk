@@ -340,6 +340,17 @@ final class Transport
         return $this->origin;
     }
 
+    /**
+     * The roots a signature is checked with: the roots option, else null for the ones this build embeds. Webhook
+     * deliveries are certified through the same roots.
+     *
+     * @return list<\Vaultody\Sdk\Verify\Root>|null
+     */
+    public function roots(): ?array
+    {
+        return $this->roots;
+    }
+
     /** The response-signature mode in force: 'required' or 'when-present'. */
     public function responseSignature(): string
     {
@@ -1014,8 +1025,11 @@ final class Transport
         }
     }
 
-    /** One warning line, through the logger option, else error_log(); a failing logger never breaks a call. */
-    private function warn(string $message): void
+    /**
+     * One warning line, through the logger option, else error_log(); a failing logger never breaks a call. Public for
+     * the client's own parts (webhooks).
+     */
+    public function warn(string $message): void
     {
         try {
             if ($this->logger !== null) {

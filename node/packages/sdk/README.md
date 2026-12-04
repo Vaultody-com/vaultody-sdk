@@ -236,7 +236,7 @@ can stay in a KMS or HSM.
 | `PaginationError` | A list that can't be paged safely. |
 | `ConfigurationError` | The client is set up wrongly. |
 | `VaultKeyStoreError` | The pin store can't be read or written. |
-| `WebhookSignatureError`, `WebhookPayloadError` | A webhook delivery that fails its check (`reason`: `missing`, `malformed`, `mismatch`), or that isn't an event. |
+| `WebhookSignatureError`, `WebhookPayloadError` | A webhook delivery that fails its check, or that isn't an event. `scheme` is the signature judged: `vaultody` (`reason`: `missing`, `invalid`, `unsupported_version`, `unknown_root`, `expired`, `stale`, `wrong_webhook`) or `hmac` (`missing`, `malformed`, `mismatch`, `wrong_webhook`). |
 
 The API secret, passphrase and API key never appear in `util.inspect`, JSON or an error.
 
@@ -247,9 +247,15 @@ The API secret, passphrase and API key never appear in `util.inspect`, JSON or a
   - A cursor seen twice throws.
   - `getAddressBalance` is not paged automatically, because its cursor field isn't documented.
 - **Webhooks.**
-  - `vaultody.webhooks.verify(rawBody, headers, secrets?)` checks `X-Signature` against every secret in constant time; several secrets cover a rotation. Then it returns `{ event, known, item, inclusion, idempotencyKey, webhookId, ... }` (`webhook-v1.json`).
+  - `vaultody.webhooks.verify(rawBody, headers, secrets?, options?)` checks the delivery's signature over the raw body, then returns `{ event, known, item, inclusion, idempotencyKey, webhookId, scheme, timestamp, secretIndex, ... }`. Also `verifyWebhook(rawBody, headers, secrets?, options?)`, without a client.
+  - Vaultody signs each delivery twice. The Vaultody signature (`X-Vaultody-*`, `webhook-signing-v1.json`) needs no secret: a key certified through the same root as API responses signs the time of the attempt, the webhook id, the idempotency key and a hash of the body. It is checked against the client's `roots` (the embedded production root unless you set them). `X-Signature` (`webhook-v1.json`) is an HMAC with the webhook's signing secret, checked against every secret in constant time; several secrets cover a rotation.
+  - The Vaultody signature does not name the receiver: a genuine delivery to another customer's webhook, sent on to your endpoint within `toleranceSeconds`, verifies too. So every mode checks what ties a delivery to you: `X-Signature` with your secret, or the webhook id against your own.
+  - `options.mode`: `'either'` (the default) needs the secrets, from the call or `webhookSecrets` (`ConfigurationError` `invalid_webhook_secret` without, as before the Vaultody signature). `X-Signature` must verify. A delivery that carries any `X-Vaultody-*` header is judged by the Vaultody signature first: if it verifies too, the delivery is accepted as `'vaultody'`; if it fails, as `'hmac'`, with `vaultodySignatureError` (the `WebhookSignatureError` the Vaultody signature failed with) and one warning through the client's `logger` (`process.emitWarning` for `verifyWebhook`); if `X-Signature` fails too, the Vaultody failure is thrown. `'vaultody'`: the Vaultody signature only, never a fallback, for a receiver without the secret; it needs `options.expectedWebhookIds` (`ConfigurationError` `invalid_option` without, or with an empty list). `'hmac'`: `X-Signature` only.
+  - Why `either` falls back: with the secret a delivery can be signed anyway, so the fallback accepts nothing the secret alone would not, while a receiver's clock that is off or an ended certificate on Vaultody's side does not make it miss deliveries.
+  - `options.toleranceSeconds` (300): a delivery signed further from your clock is refused (`stale`). `options.expectedWebhookIds`: refuse a delivery for a webhook that is not yours (`wrong_webhook`); required in `'vaultody'`. Also `roots` and `now`.
+  - `scheme` is the signature that passed: `'vaultody'` (with `timestamp`, when this attempt was signed) or `'hmac'` (with `vaultodySignatureError` after a fallback). `secretIndex` is the secret that matched, whenever `X-Signature` was checked.
   - An unknown event comes back with `known: false`, not as an error.
-  - The scheme has no timestamp, and Vaultody may deliver the same event more than once. Before you act on an event, check whether you already acted on it, keyed on what the event is about, as the developer docs' Webhook Notifications page says:
+  - Neither signature proves that a delivery is new: Vaultody retries a delivery that failed and may deliver the same event more than once. Keep the `(webhookId, idempotencyKey)` of each delivery you acted on for at least `toleranceSeconds` and skip a repeat; record it only after acting, so a delivery that failed is still taken when it comes again. Before you act on an event, also check whether you already acted on it, keyed on what the event is about, as the developer docs' Webhook Notifications page says:
     - outgoing transaction events: `item.requestId` and `event`;
     - incoming transaction events: `item.transactionId`, `item.address`, `event` and `item.currentConfirmations`. An internal transfer has no `transactionId`: use `item.parentTransactionId` and `item.operationId` in its place.
   - The SDK stores nothing.
