@@ -2,7 +2,7 @@
   "about": [
     "The cases every client runs against a real API (conformance/live/README.md). One list for all languages, so they run the same calls with the same params.",
     "A param value \"$name\" is read from the fixture (discover.js writes it from the client's own data); \"@caseId.field\" is a field of the item an earlier case returned; \"{client}\" and \"{run}\" in a string are the client's name (node, python-sync, python-async, php) and the run's id.",
-    "A case whose fixture value is missing is skipped, never guessed.",
+    "A case whose fixture value is missing is skipped, never guessed; so is one whose \"requires\" names a fixture value that is not there (the webhook cases: VAULTODY_CONFORMANCE_WEBHOOKS=1).",
     "class: read (GET), read-post (a POST that changes nothing, retried like a read), safe-write (changes nothing a client relies on: no funds move, nothing waits for an approval), negative, not-run.",
     "paging: limit is the page size asked for, maxPages bounds how many pages are fetched, idField names each item (no item may come twice); everyItem compares the SDK's own iterator, at that page size, with one page of 50."
   ],
@@ -261,6 +261,59 @@
       "paging": { "maxPages": 1, "idField": "fingerprint" }
     },
     {
+      "id": "listWebhooks",
+      "group": "webhooks",
+      "op": "listWebhooks",
+      "class": "read",
+      "kind": "list",
+      "requires": ["webhooks"],
+      "params": {},
+      "paging": { "limit": 1, "maxPages": 3, "idField": "webhookId", "everyItem": true }
+    },
+    {
+      "id": "getWebhookDetails",
+      "group": "webhooks",
+      "op": "getWebhookDetails",
+      "class": "read",
+      "kind": "item",
+      "requires": ["webhooks"],
+      "params": { "webhookId": "@listWebhooks.webhookId" },
+      "field": "status"
+    },
+    {
+      "id": "getWebhookDetails.unknown",
+      "group": "webhooks",
+      "op": "getWebhookDetails",
+      "class": "read",
+      "kind": "item",
+      "requires": ["webhooks"],
+      "params": { "webhookId": "000000000000000000000000" },
+      "expectError": { "typed4xx": true, "code": "resource_not_found" },
+      "why": "No webhook has this id: a typed 404, the answer the API gives for an id that does not exist, belongs to another account or has a Vault the API key may not use."
+    },
+    {
+      "id": "createWebhook.withoutKeypair",
+      "group": "webhooks",
+      "op": "createWebhook",
+      "class": "safe-write",
+      "kind": "item",
+      "requires": ["webhooks"],
+      "params": { "url": "https://hooks.example.com/sdk-conformance-{client}-{run}", "events": ["INCOMING_CONFIRMED_COIN_TX"], "vaultIds": ["$vaultId"], "description": "sdk-conformance-{client}-{run}" },
+      "expectError": { "typed4xx": true, "code": "api_keypair_required" },
+      "why": "Webhook writes need the key-pair signature, which the run's API key does not have: refused 403 api_keypair_required, so nothing is created and nothing waits for an approval. A webhook created all the same waits for approval: reject it on the phone."
+    },
+    {
+      "id": "deleteWebhook.withoutKeypair",
+      "group": "webhooks",
+      "op": "deleteWebhook",
+      "class": "safe-write",
+      "kind": "item",
+      "requires": ["webhooks"],
+      "params": { "webhookId": "000000000000000000000000" },
+      "expectError": { "typed4xx": true, "code": "api_keypair_required" },
+      "why": "A DELETE without a body, refused for the missing key-pair signature; the id is one no webhook has, so nothing could be deleted either way."
+    },
+    {
       "id": "negative.wrongPassphrase",
       "class": "negative",
       "check": "wrongPassphrase",
@@ -317,6 +370,8 @@
     { "group": "transactions", "op": "createUtxoTransfer", "why": "A transfer: funds move after a phone approval (validateUtxoTransfer, its dry run, does run).", "mock": "every method against the mock gateway with the API reference's request and answer examples: node/packages/sdk/test/methods.test.js, python/vaultody-sdk/tests/test_methods.py, php/tests/ApiMethodsTest.php" },
     { "group": "transactions", "op": "createBatchTransactionRequest", "why": "A transfer: funds move after a phone approval.", "mock": "every method against the mock gateway with the API reference's request and answer examples: node/packages/sdk/test/methods.test.js, python/vaultody-sdk/tests/test_methods.py, php/tests/ApiMethodsTest.php" },
     { "group": "transactions", "op": "gasSponsorshipTransfer", "why": "A transfer: funds move after a phone approval.", "mock": "every method against the mock gateway with the API reference's request and answer examples: node/packages/sdk/test/methods.test.js, python/vaultody-sdk/tests/test_methods.py, php/tests/ApiMethodsTest.php" },
+    { "group": "webhooks", "op": "createWebhook", "why": "Needs an API key with a request-signing key (the run's key has none, so it runs only as createWebhook.withoutKeypair), and the new webhook waits for an owner's approval on the phone: at most 3 requests may wait per account.", "mock": "the signing secret shown once, the replayed answer without it, pending_approval: node/packages/sdk/test/methods.test.js, python/vaultody-sdk/tests/test_methods.py, php/tests/ApiMethodsTest.php" },
+    { "group": "webhooks", "op": "deleteWebhook", "why": "Needs an API key with a request-signing key (the run's key has none, so it runs only as deleteWebhook.withoutKeypair), and asks an owner to approve the deletion of a real webhook.", "mock": "the DELETE without a body, deletion_pending, webhook_not_deletable: node/packages/sdk/test/methods.test.js, python/vaultody-sdk/tests/test_methods.py, php/tests/ApiMethodsTest.php" },
     { "group": "transactions", "op": "createTronContractInteractionRequest", "why": "A contract call (approve / transferFrom) that moves or allows moving funds, after a phone approval.", "mock": "every method against the mock gateway with the API reference's request and answer examples: node/packages/sdk/test/methods.test.js, python/vaultody-sdk/tests/test_methods.py, php/tests/ApiMethodsTest.php" }
   ]
 }

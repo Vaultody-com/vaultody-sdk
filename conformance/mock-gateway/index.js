@@ -18,8 +18,10 @@
  *    as on production: the duplicate runs again (which the tests count).
  *  - Response signing with the TEST-ONLY root and pod keys of test-vectors/v1.json, over the request as
  *    received: every answer, errors included.
- *  - Routes: any route a test registers, else GET /api-keys/current/signing-keys and GET /vaults/{main|test}
- *    from its state, else 404.
+ *  - Routes: any route a test registers, else GET /api-keys/current/signing-keys, GET /vaults/{main|test} and
+ *    the four webhook operations (POST /webhooks, GET /webhooks, GET and DELETE /webhooks/{webhookId}) from its
+ *    state, else 404. A created webhook waits for approval until a test sets its status; the first answer to a
+ *    create is kept for replay without its signingSecret, as the gateway keeps it.
  *  - Faults, in the order a test queues them: a status before the route (429, 5xx) or after it ran (5xx), a
  *    dropped connection before or after the route, a delay; and a MITM hook that rewrites an answer after it
  *    was signed (swap an address, change an xpub, strip a header).
@@ -39,6 +41,10 @@ const REPLAY_RECORD_TTL_MS = 42000;
 const REPLAY_BODY_LIMIT = 64 * 1024;
 const IN_PROGRESS_WAIT_MS = 5000;
 const NONCE = /^[\x21-\x7e]{1,128}$/;
+// API requests on webhooks that may wait for an owner's approval at once, per client (creates and deletes).
+const WEBHOOK_PENDING_LIMIT = 3;
+const WEBHOOK_LIST_MAX_LIMIT = 100;
+const WEBHOOK_PATH = /^\/webhooks\/([^/]+)$/;
 
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest();
 const b64 = bytes => Buffer.from(bytes).toString('base64');
@@ -127,6 +133,34 @@ function errorBody(code, message, requestId) {
     return { requestId, error: { code, message } };
 }
 
+/** A webhook as the API returns it: never the secret (only createWebhook's own answer carries it). */
+function webhookItem(webhook) {
+    const { signingSecret, apiDeletePending, ...item } = webhook;
+
+    return item;
+}
+
+/**
+ * The copy of an answer kept for replay: the gateway never keeps a new webhook's signing secret, so a create sent
+ * again with the same nonce gets the webhook with signingSecretLast4 only.
+ */
+function storedAnswerBody(request, status, body) {
+    if (request.method !== 'POST' || request.path !== '/webhooks' || status !== 201) {
+        return body;
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(body.toString('utf8'));
+    } catch (e) {
+        return body;
+    }
+    if (parsed && parsed.data && parsed.data.item && typeof parsed.data.item === 'object') {
+        delete parsed.data.item.signingSecret;
+    }
+
+    return Buffer.from(JSON.stringify(parsed), 'utf8');
+}
+
 class MockGateway {
     /**
      * @param {Object} [options]
@@ -156,6 +190,9 @@ class MockGateway {
         this.requests = [];
         this.executions = [];
         this.vaults = { main: [], test: [] };
+        // The client's webhooks, oldest first: the items the API returns, plus signingSecret. A test approves one by
+        // setting its status to 'active' (receivesEvents true).
+        this.webhooks = [];
         this.requestCounter = 0;
         this.server = http.createServer((req, res) => {
             this.handle(req, res).catch(error => {
@@ -318,6 +355,107 @@ class MockGateway {
                 body: { apiVersion: '2026-03-20', requestId: this.newRequestId(), data: { limit, hasMore, ...(hasMore ? { startingAfter: items[items.length - 1].id } : {}), items } },
             };
         }
+        if (request.path === '/webhooks' || WEBHOOK_PATH.test(request.path)) {
+            return this.webhookRoute(request);
+        }
+
+        return null;
+    }
+
+    /** The four webhook operations, as the API answers them (the pending docs files under contract/pending/webhooks/). */
+    webhookRoute(request) {
+        const query = new URLSearchParams(request.query);
+        const answer = (status, item, context) => ({
+            status,
+            body: { apiVersion: '2026-03-20', requestId: this.newRequestId(), ...(context === undefined || context === null ? {} : { context }), data: { item } },
+        });
+        const refuse = (status, code) => ({ status, body: { apiVersion: '2026-03-20', ...errorBody(code, code, this.newRequestId()) } });
+        const pending = () => this.webhooks.filter(webhook => webhook.createdThrough === 'api' && webhook.status === 'pending_approval').length
+            + this.webhooks.filter(webhook => webhook.apiDeletePending).length;
+
+        if (request.method === 'POST' && request.path === '/webhooks') {
+            let body;
+            try {
+                body = JSON.parse(request.body.toString('utf8'));
+            } catch (e) {
+                return refuse(422, 'invalid_request_body_structure');
+            }
+            const item = body && body.data && body.data.item;
+            if (!item || typeof item.url !== 'string' || !Array.isArray(item.events) || !Array.isArray(item.vaultIds)) {
+                return refuse(409, 'missing_required_attributes');
+            }
+            if (!item.url.startsWith('https://')) {
+                return refuse(409, 'invalid_use_of_http');
+            }
+            if (this.webhooks.some(webhook => webhook.url === item.url)) {
+                return refuse(409, 'already_exists');
+            }
+            if (pending() >= WEBHOOK_PENDING_LIMIT) {
+                return refuse(403, 'webhook_pending_requests_limit_reached');
+            }
+            const webhookId = this.newRequestId().replace(/^6630/, '6a29');
+            const signingSecret = sha256(Buffer.from(`TEST-ONLY webhook secret ${webhookId}`, 'utf8')).toString('hex');
+            const webhook = {
+                webhookId,
+                url: item.url,
+                events: item.events,
+                vaultIds: item.vaultIds,
+                ...(item.description === undefined ? {} : { description: item.description }),
+                status: 'pending_approval',
+                receivesEvents: false,
+                createdThrough: 'api',
+                createdTimestamp: this.nowSeconds(),
+                signingSecretLast4: signingSecret.slice(-4),
+                signingSecret,
+            };
+            this.webhooks.push(webhook);
+
+            return answer(201, { ...webhookItem(webhook), signingSecret }, body.context);
+        }
+        if (request.method === 'GET' && request.path === '/webhooks') {
+            const limit = Number(query.get('limit') || 50);
+            if (limit > WEBHOOK_LIST_MAX_LIMIT) {
+                return refuse(400, 'limit_greater_than_allowed');
+            }
+            const after = query.get('startingAfter');
+            const start = after ? this.webhooks.findIndex(webhook => webhook.webhookId === after) + 1 : 0;
+            const items = this.webhooks.slice(start, start + limit).map(webhookItem);
+            const hasMore = start + limit < this.webhooks.length;
+
+            return {
+                status: 200,
+                body: {
+                    apiVersion: '2026-03-20',
+                    requestId: this.newRequestId(),
+                    ...(query.has('context') ? { context: query.get('context') } : {}),
+                    data: { limit, hasMore, ...(hasMore ? { startingAfter: items[items.length - 1].webhookId } : {}), items },
+                },
+            };
+        }
+        const match = WEBHOOK_PATH.exec(request.path);
+        const webhook = match && this.webhooks.find(candidate => candidate.webhookId === decodeURIComponent(match[1]));
+        if (match && (request.method === 'GET' || request.method === 'DELETE') && !webhook) {
+            return refuse(404, 'resource_not_found');
+        }
+        if (match && request.method === 'GET') {
+            return answer(200, webhookItem(webhook), query.get('context'));
+        }
+        if (match && request.method === 'DELETE') {
+            if (webhook.status === 'pending_approval') {
+                return refuse(409, 'webhook_not_deletable');
+            }
+            if (webhook.status === 'active') {
+                if (pending() >= WEBHOOK_PENDING_LIMIT) {
+                    return refuse(403, 'webhook_pending_requests_limit_reached');
+                }
+                // Asked through the API: it keeps receiving events until an owner approves the deletion.
+                webhook.status = 'deletion_pending';
+                webhook.receivesEvents = true;
+                webhook.apiDeletePending = true;
+            }
+
+            return answer(200, webhookItem(webhook), query.get('context'));
+        }
 
         return null;
     }
@@ -434,7 +572,7 @@ class MockGateway {
             this.clock.advance(after.advanceClockMs);
         }
         const body = Buffer.isBuffer(answer.body) ? answer.body : Buffer.from(typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body), 'utf8');
-        newRecord.answer = { status: answer.status, headers: answer.headers, body };
+        newRecord.answer = { status: answer.status, headers: answer.headers, body: storedAnswerBody(request, answer.status, body) };
         newRecord.running = false;
         resolveDone(true);
         if (answer.status === 429 && recordKey) {

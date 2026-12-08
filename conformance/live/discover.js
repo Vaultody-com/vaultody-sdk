@@ -132,6 +132,8 @@ async function main() {
     }
 
     note('transactionRequestId', process.env.VAULTODY_CONFORMANCE_TRANSACTION_REQUEST_ID);
+    // The webhook cases run only when the API key has the four webhook operations granted.
+    note('webhooks', process.env.VAULTODY_CONFORMANCE_WEBHOOKS === '1' ? true : undefined);
 
     writeJson(path.join(out, 'fixture.json'), fixture);
     const shown = Object.fromEntries(Object.entries(fixture).map(([k, v]) => [k, short(v)]));

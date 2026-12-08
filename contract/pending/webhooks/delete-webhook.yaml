@@ -1,0 +1,43 @@
+# Documented, not published in the API reference yet: it moves into contract/openapi.json once the operation is
+# live on production and the published document lists it.
+# Request: path webhookId (required), no body. Success: 200.
+operation: "DELETE /webhooks/{webhookId}"
+operationId: deleteWebhook
+group: webhooks
+slug: delete-webhook
+order: 4
+title: Delete Webhook
+metaDescription: "Ask to delete a webhook. An account owner approves it in the mobile app, and the webhook keeps receiving events until then."
+summary: "Asks to delete a webhook. An account owner approves the deletion in the Vaultody mobile app; until then the webhook keeps receiving events."
+description: |
+  The webhook's `status` becomes `deletion_pending` and an account owner gets the request in the Vaultody mobile
+  app. The webhook keeps receiving events until the owner approves (`receivesEvents` stays `true`), so a deletion
+  cannot silence your webhooks before an owner agrees to it. Once it is approved,
+  [Get Webhook Details](/api/webhooks/get-webhook-details) answers `404` `resource_not_found`; if the owner rejects
+  it, the webhook is `active` again.
+
+  A webhook still waiting for approval of its creation cannot be deleted (`409` `webhook_not_deletable`): an owner
+  rejects it in the mobile app instead. A delete sent while a deletion is pending answers `200` with the webhook as
+  it is and asks nothing new.
+
+  The API key needs this operation granted and a signing key: an API key without one is refused with `403`
+  `api_keypair_required`, also before 1 January 2027.
+fields:
+  "webhookId": { description: "The ID of the webhook to delete, as Create Webhook or List Webhooks returned it.", example: "6a29c0f1e4b0a2000731c2d4" }
+  "url": { description: "The URL Vaultody sends the events to.", example: "https://hooks.example.com/vaultody" }
+  "events": { description: "The events the webhook receives. [Events](/webhooks/events) lists them.", example: ["INCOMING_CONFIRMED_COIN_TX", "INCOMING_CONFIRMED_TOKEN_TX"] }
+  "vaultIds": { description: "The IDs of the Vaults whose events the webhook receives.", example: ["66d866bd469e1d00079d91d5"] }
+  "description": { description: "The note given to the webhook when it was created.", example: "Deposits" }
+  "status": { description: "Where the webhook stands: `deletion_pending` until an account owner approves or rejects the deletion.", example: "deletion_pending" }
+  "receivesEvents": { description: "Whether Vaultody sends the webhook events now: `true` while a deletion asked through the API waits for approval, `false` after a deletion asked in the Dashboard.", example: true }
+  "createdThrough": { description: "Where the webhook was created: `api` or `dashboard`.", example: "api" }
+  "createdTimestamp": { description: "When the webhook was created, as a Unix timestamp in seconds.", example: 1796200000 }
+  "signingSecretLast4": { description: "The last 4 characters of the webhook's active Signing Secret. Left out for a secret too short to show part of it.", example: "f3a1" }
+examples:
+  request:
+    path: { webhookId: "6a29c0f1e4b0a2000731c2d4" }
+    query: {}
+    body: null
+extraErrors: []
+events: []
+legacyUrls: []

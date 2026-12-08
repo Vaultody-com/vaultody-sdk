@@ -6,6 +6,21 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
 
 ## Unreleased
 
+- Webhooks through the API, in every language: `webhooks.createWebhook`, `listWebhooks`, `getWebhookDetails` and
+  `deleteWebhook` (Python `create_webhook`, `list_webhooks`, `get_webhook_details`, `delete_webhook`), in the
+  `webhooks` namespace beside `webhooks.verify`, which is unchanged. 36 operations. They are documented but not live on
+  production yet (`contract/pending/webhooks/`), so the API refuses them until then.
+  - A create or a delete waits for an account owner's approval in the Vaultody mobile app: a new webhook is
+    `pending_approval` and receives no events until it is approved; a deletion is `deletion_pending`, and the webhook
+    keeps receiving events until it is approved. Poll `getWebhookDetails`.
+  - `createWebhook` returns the webhook's `signingSecret` once. A create the SDK resends with the same nonce after
+    its answer was lost gets the first answer replayed without it (`signingSecretLast4` only).
+  - `listWebhooks` is cursor-paged by `webhookId`, with pages of up to 100.
+  - `deleteWebhook` is the first `DELETE`: it sends no body, and its `context` goes in the query, as on a `GET`.
+- New error codes in `contract/errors.json`, typed by their status: `webhook_pending_requests_limit_reached` (403),
+  `webhook_not_deletable` (409), `webhooks_limit_reached` (403), `already_exists` (409), `invalid_use_of_http` (409).
+- The mock gateway answers the four webhook operations from its own state, and keeps no signing secret for replay.
+
 ## 0.9.0-rc.2
 
 The second release candidate: `0.9.0-rc.1` with upper bounds on the Python dependencies, so pip no longer takes the

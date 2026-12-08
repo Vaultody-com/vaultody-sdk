@@ -758,6 +758,40 @@
       }
     },
     {
+      "name": "code_webhook_pending_requests_limit_reached",
+      "description": "403 webhook_pending_requests_limit_reached.",
+      "status": 403,
+      "headers": {},
+      "body": "{\"apiVersion\":\"2026-03-20\",\"requestId\":\"6630f1c2a9e4b5d7c8e9f1a1\",\"error\":{\"code\":\"webhook_pending_requests_limit_reached\",\"message\":\"TEST message for webhook_pending_requests_limit_reached.\"}}",
+      "expected": {
+        "kind": "error",
+        "class": "PermissionDeniedError",
+        "code": "webhook_pending_requests_limit_reached",
+        "message": "TEST message for webhook_pending_requests_limit_reached.",
+        "requestId": "6630f1c2a9e4b5d7c8e9f1a1",
+        "apiVersion": "2026-03-20",
+        "replayed": false,
+        "retryable": false
+      }
+    },
+    {
+      "name": "code_webhooks_limit_reached",
+      "description": "403 webhooks_limit_reached.",
+      "status": 403,
+      "headers": {},
+      "body": "{\"apiVersion\":\"2026-03-20\",\"requestId\":\"6630f1c2a9e4b5d7c8e9f1a1\",\"error\":{\"code\":\"webhooks_limit_reached\",\"message\":\"TEST message for webhooks_limit_reached.\"}}",
+      "expected": {
+        "kind": "error",
+        "class": "PermissionDeniedError",
+        "code": "webhooks_limit_reached",
+        "message": "TEST message for webhooks_limit_reached.",
+        "requestId": "6630f1c2a9e4b5d7c8e9f1a1",
+        "apiVersion": "2026-03-20",
+        "replayed": false,
+        "retryable": false
+      }
+    },
+    {
       "name": "code_resource_not_found",
       "description": "404 resource_not_found.",
       "status": 404,
@@ -802,6 +836,23 @@
         "class": "ConflictError",
         "code": "already_approved",
         "message": "TEST message for already_approved.",
+        "requestId": "6630f1c2a9e4b5d7c8e9f1a1",
+        "apiVersion": "2026-03-20",
+        "replayed": false,
+        "retryable": false
+      }
+    },
+    {
+      "name": "code_already_exists",
+      "description": "409 already_exists.",
+      "status": 409,
+      "headers": {},
+      "body": "{\"apiVersion\":\"2026-03-20\",\"requestId\":\"6630f1c2a9e4b5d7c8e9f1a1\",\"error\":{\"code\":\"already_exists\",\"message\":\"TEST message for already_exists.\"}}",
+      "expected": {
+        "kind": "error",
+        "class": "ConflictError",
+        "code": "already_exists",
+        "message": "TEST message for already_exists.",
         "requestId": "6630f1c2a9e4b5d7c8e9f1a1",
         "apiVersion": "2026-03-20",
         "replayed": false,
@@ -962,6 +1013,23 @@
       }
     },
     {
+      "name": "code_invalid_use_of_http",
+      "description": "409 invalid_use_of_http.",
+      "status": 409,
+      "headers": {},
+      "body": "{\"apiVersion\":\"2026-03-20\",\"requestId\":\"6630f1c2a9e4b5d7c8e9f1a1\",\"error\":{\"code\":\"invalid_use_of_http\",\"message\":\"TEST message for invalid_use_of_http.\"}}",
+      "expected": {
+        "kind": "error",
+        "class": "ConflictError",
+        "code": "invalid_use_of_http",
+        "message": "TEST message for invalid_use_of_http.",
+        "requestId": "6630f1c2a9e4b5d7c8e9f1a1",
+        "apiVersion": "2026-03-20",
+        "replayed": false,
+        "retryable": false
+      }
+    },
+    {
       "name": "code_missing_required_attributes",
       "description": "409 missing_required_attributes.",
       "status": 409,
@@ -1040,6 +1108,23 @@
         "class": "ConflictError",
         "code": "wallet_as_a_service_wallet_balance_not_enough",
         "message": "TEST message for wallet_as_a_service_wallet_balance_not_enough.",
+        "requestId": "6630f1c2a9e4b5d7c8e9f1a1",
+        "apiVersion": "2026-03-20",
+        "replayed": false,
+        "retryable": false
+      }
+    },
+    {
+      "name": "code_webhook_not_deletable",
+      "description": "409 webhook_not_deletable.",
+      "status": 409,
+      "headers": {},
+      "body": "{\"apiVersion\":\"2026-03-20\",\"requestId\":\"6630f1c2a9e4b5d7c8e9f1a1\",\"error\":{\"code\":\"webhook_not_deletable\",\"message\":\"TEST message for webhook_not_deletable.\"}}",
+      "expected": {
+        "kind": "error",
+        "class": "ConflictError",
+        "code": "webhook_not_deletable",
+        "message": "TEST message for webhook_not_deletable.",
         "requestId": "6630f1c2a9e4b5d7c8e9f1a1",
         "apiVersion": "2026-03-20",
         "replayed": false,

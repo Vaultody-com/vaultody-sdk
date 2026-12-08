@@ -44,6 +44,8 @@ export const GROUP_NAMESPACES = Object.freeze({
     'assets-addresses': 'assetsAddresses',
     transactions: 'transactions',
     'api-keys': 'apiKeys',
+    // Beside webhooks.verify, which checks deliveries and is no operation (only methods bound to an operationId count).
+    webhooks: 'webhooks',
 });
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'];
@@ -62,6 +64,23 @@ export const nameIn = (casing, name) => (casing === 'snake' ? snakeCase(name) : 
 export const PENDING_PARAMS = Object.freeze({
     // "The list covers the API key in `x-api-key`, so the request takes no parameters."
     listApiKeySigningKeys: Object.freeze([]),
+    // The header of each webhook file names the request's fields.
+    // "Request: body data.item: url, events, vaultIds (required), description (optional)."
+    createWebhook: Object.freeze([
+        { name: 'description', in: 'body', required: false },
+        { name: 'events', in: 'body', required: true },
+        { name: 'url', in: 'body', required: true },
+        { name: 'vaultIds', in: 'body', required: true },
+    ]),
+    // "Request: path webhookId (required), no body."
+    deleteWebhook: Object.freeze([{ name: 'webhookId', in: 'path', required: true }]),
+    // "Request: path webhookId (required)."
+    getWebhookDetails: Object.freeze([{ name: 'webhookId', in: 'path', required: true }]),
+    // "Request: query limit, startingAfter (both optional)."
+    listWebhooks: Object.freeze([
+        { name: 'limit', in: 'query', required: false },
+        { name: 'startingAfter', in: 'query', required: false },
+    ]),
 });
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');

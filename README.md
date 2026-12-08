@@ -15,8 +15,8 @@ embeds the production response-signing root. Until production signs responses, a
 ones and marks vault pins unverified (trust on first use); the first signed response latches its origin. See
 [docs/RELEASING.md](docs/RELEASING.md).
 
-The API methods: one per documented operation of API version `2026-03-20` (32: the 31 published and
-`listApiKeySigningKeys`, still pending in the docs), grouped and named as the API reference groups and names
+The API methods: one per documented operation of API version `2026-03-20` (36: the 31 published, and
+`listApiKeySigningKeys` and the four webhook operations, still pending in the docs), grouped and named as the API reference groups and names
 them. The arguments are the API's own field names, path, query and body together, checked before anything
 is sent against the operation's documented fields, types and values for the pinned API version; answers are
 read leniently (an unknown field or value passes through). The methods are the only way in: the low-level
@@ -39,10 +39,10 @@ request and paging calls are internal.
 | Directory | Package | Runtime | What |
 |---|---|---|---|
 | [`node/packages/verify/`](node/packages/verify/README.md) | `@vaultody-com/verify` | Node.js 22+, no dependencies | Verification only, no network or storage: signed responses, request signing (HMAC v2 and key pairs), P1363 → DER, webhook signatures, addresses against the vault xpub, request-signing key pairs and the signing-keys answer |
-| [`node/packages/sdk/`](node/packages/sdk/README.md) | `@vaultody-com/sdk` | Node.js 22+, depends on `@vaultody-com/verify` | The SDK: the client, its transport, a method for each of the 32 documented operations, and the `vaultody` command line: `npx @vaultody-com/sdk@next keys ...` for request-signing keys, `npx @vaultody-com/sdk@next vault-keys accept` to re-pin a vault in the shared pin file (Python and PHP users run it with npx too) |
+| [`node/packages/sdk/`](node/packages/sdk/README.md) | `@vaultody-com/sdk` | Node.js 22+, depends on `@vaultody-com/verify` | The SDK: the client, its transport, a method for each of the 36 documented operations, and the `vaultody` command line: `npx @vaultody-com/sdk@next keys ...` for request-signing keys, `npx @vaultody-com/sdk@next vault-keys accept` to re-pin a vault in the shared pin file (Python and PHP users run it with npx too) |
 | [`python/vaultody-verify/`](python/vaultody-verify/README.md) | `vaultody-verify` (import `vaultody_verify`) | Python 3.10+, `cryptography` | The verification module, as in Node, with the address check against the vault xpub |
-| [`python/vaultody-sdk/`](python/vaultody-sdk/README.md) | `vaultody-sdk` (import `vaultody_sdk`) | Python 3.10+, `vaultody-verify`, `httpx` | The SDK: `Vaultody` and `AsyncVaultody` over one core without I/O, each with a method for each of the 32 documented operations |
-| [`php/`](php/README.md) | `vaultody/sdk` (namespace `Vaultody\Sdk\`, verification in `Vaultody\Sdk\Verify\`) | PHP 8.2+, built-in extensions only (curl, json, openssl, sodium) | The verification module (with the address check against the vault xpub), the transport, and a method for each of the 32 documented operations |
+| [`python/vaultody-sdk/`](python/vaultody-sdk/README.md) | `vaultody-sdk` (import `vaultody_sdk`) | Python 3.10+, `vaultody-verify`, `httpx` | The SDK: `Vaultody` and `AsyncVaultody` over one core without I/O, each with a method for each of the 36 documented operations |
+| [`php/`](php/README.md) | `vaultody/sdk` (namespace `Vaultody\Sdk\`, verification in `Vaultody\Sdk\Verify\`) | PHP 8.2+, built-in extensions only (curl, json, openssl, sodium) | The verification module (with the address check against the vault xpub), the transport, and a method for each of the 36 documented operations |
 | `test-vectors/` | | | The shared vectors (below), and their generators in `test-vectors/tools/` |
 | [`conformance/mock-gateway/`](conformance/mock-gateway/README.md) | | Node.js 22+, no dependencies | A mock API gateway every SDK's pipeline tests run against: its own signature checks, replay protection, signed answers, faults |
 | [`conformance/interop/`](conformance/interop/run.mjs) | | Node.js 22+, Python 3.10+, PHP 8.2+ | The pin file across languages: written by each SDK, read by the other two; identical bytes; concurrent writers in all three languages on one file (CI job `vault-keys-interop`) |
@@ -107,16 +107,16 @@ being ported, and must shrink to zero. The Python sets that describe what a clie
 | `v1.json` | 76 | Signed API responses: certificate, signature, request binding, every refusal (a certificate valid for more than 3600 seconds among them) | the API gateway's own vector file, copied |
 | `request-keypair-v1.json` | 35 (+6 public keys) | The string signed for `x-api-keypair-sign` (the tag, the `x-api-key`, then the HMAC v2 fields), fingerprints | the API gateway's own vector file, copied |
 | `keypair-challenge-v1.json` | 10 (+9 formats) | The proof of possession at key registration | the API gateway's own vector file, copied |
-| `request-hmac-v2.json` | 19 | `x-api-sign` version 2: the signed string and HMAC; the API secrets refused | `generate-gateway-vectors.js`, from the API gateway's signing code |
+| `request-hmac-v2.json` | 20 | `x-api-sign` version 2: the signed string and HMAC; the API secrets refused | `generate-gateway-vectors.js`, from the API gateway's signing code |
 | `request-full-v1.json` | 8 | Every authentication header of a request, with and without a key pair | `generate-gateway-vectors.js`; the gateway's own checks accept each case |
 | `signing-keys-v1.json` | 11 | Signed answers of `GET /api-keys/current/signing-keys`: active, not listed, refused, tampered | `generate-gateway-vectors.js`, signed with the gateway's response-signing code and checked with its reference verifier |
 | `vault-key-pins-v1.json` | 28 (32 steps, +16 address checks) | Vault xpub pins: verified or unverified (trust on first use), upgrade, alarm (a new key and a type change refused), not verifiable, pins given in configuration; the address check, with `requireAddressPaths` (`path_missing`) | `generate-gateway-vectors.js`, signed with the gateway's response-signing code and checked with its reference verifier |
 | `address-v1.json` | 511 (+13 refused) | Addresses derived from a vault xpub at m/account/isChange/index, 17 chains, every network and address format | the vault service's own derivation code, copied (it names the path flag `change`; the API field is `isChange`) |
 | `webhook-v1.json` | 18 | `X-Signature` on webhook deliveries: case, rotation, tampering, format | `generate-sdk-vectors.js`, with the algorithm Vaultody signs webhook deliveries with |
-| `path-encoding-v1.json` | 18 | Path and query parameters → the exact request target | `generate-sdk-vectors.js` |
+| `path-encoding-v1.json` | 19 | Path and query parameters → the exact request target | `generate-sdk-vectors.js` |
 | `p1363-der-v1.json` | 18 | P-256 signatures from IEEE P1363 r‖s to DER; a signer's 64-byte output is P1363 even when it starts like DER | `generate-sdk-vectors.js`, checked with node:crypto and openssl |
-| `envelope-errors-v1.json` | 87 (+10 `sdkErrors`) | Response envelope → item, page or typed error, for every catalogued error code and `api_nonce_reused`; `sdkErrors`: the errors raised with no answer, their classes and fields | `generate-sdk-vectors.js` from `contract/errors.json` |
-| `pagination-v1.json` | 17 | Pages → requests made, items yielded, why it stopped (cursor and offset) | `generate-sdk-vectors.js` from `contract/overlay.json` |
+| `envelope-errors-v1.json` | 92 (+10 `sdkErrors`) | Response envelope → item, page or typed error, for every catalogued error code and `api_nonce_reused`; `sdkErrors`: the errors raised with no answer, their classes and fields | `generate-sdk-vectors.js` from `contract/errors.json` |
+| `pagination-v1.json` | 18 | Pages → requests made, items yielded, why it stopped (cursor and offset) | `generate-sdk-vectors.js` from `contract/overlay.json` |
 | `retry-v1.json` | 55 | One attempt's outcome → retry (re-signed or resent, and whether the nonce is kept), return, fail, or outcome unknown | `generate-sdk-vectors.js` |
 | `transport-errors-v1.json` | 23 Node, 15 Python, 9 PHP | A network error → whether the request may have been sent | `generate-sdk-vectors.js` |
 | `security-events-v1.json` | 7 events, 2 result entries | The security events' names and exact fields, and the entries of `addressChecks` and `vaultKeys` | `generate-sdk-vectors.js` |
@@ -146,17 +146,20 @@ SHA-256 in `contract/source.json` (which also says what was removed from a copy)
 - `openapi.json` and `published.json`: the OpenAPI document of the published API reference
   (developers.vaultody.com), API version 2026-03-20, 31 operations, with the internal routing extension
   `x-route-key` removed;
-- `pending/`: documented operations not published on production yet (`listApiKeySigningKeys`);
+- `pending/`: documented operations not published on production yet (`listApiKeySigningKeys`, and `createWebhook`,
+  `listWebhooks`, `getWebhookDetails`, `deleteWebhook`);
 - `overlay.json`: per operation, what the SDKs need that the document does not say (retry class, cursor
   field);
-- `errors.json`: every error code with its status, documented and the gateway's own (generated).
+- `errors.json`: every error code with its status, documented (the published document, and the codes only the
+  pending operations answer with) and the gateway's own (generated).
 
 `node scripts/coverage.mjs --surface node.json --surface python.json --surface php.json` compares each
-SDK's surface (the methods its client exposes, found by reflection, and its operation table) with the 32
+SDK's surface (the methods its client exposes, found by reflection, and its operation table) with the 36
 operations, and CI fails on any difference: a missing, extra or misplaced method, a wrong method, path or
 parameter, a pinned API version that differs from the contract, or a contract copy that no longer matches
 `source.json`. Every client must have every method; there is no allow-list. A pending docs file lists no
-parameters, so the script declares them (`PENDING_PARAMS`: `listApiKeySigningKeys` takes none) and holds
+parameters, so the script declares them (`PENDING_PARAMS`: `listApiKeySigningKeys` takes none; each webhook file's
+header names its request fields) and holds
 every SDK's operation table to that.
 
 ## Tests

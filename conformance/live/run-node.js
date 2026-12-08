@@ -121,6 +121,10 @@ async function main() {
 
     async function runCase(spec) {
         const result = { id: spec.id, group: spec.group, op: spec.op, class: spec.class, kind: spec.kind };
+        const required = (spec.requires || []).find(name => fixture[name] === undefined || fixture[name] === null);
+        if (required) {
+            return { ...result, skipped: `no fixture.${required}` };
+        }
         const resolved = resolve(spec.params);
         if (resolved.missing) {
             return { ...result, skipped: `no ${resolved.missing}` };

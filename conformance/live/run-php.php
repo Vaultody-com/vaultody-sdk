@@ -408,6 +408,12 @@ foreach ($cases['cases'] as $spec) {
     } else {
         $result['kind'] = $spec['kind'];
         [$params, $missing] = resolveParams($spec['params'], $fixture, $items, $runId);
+        foreach ($spec['requires'] ?? [] as $name) {
+            if (($fixture[$name] ?? null) === null) {
+                $missing = "fixture.$name";
+                break;
+            }
+        }
         if ($missing !== null) {
             $result['skipped'] = "no $missing";
         } else {

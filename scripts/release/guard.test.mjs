@@ -297,7 +297,7 @@ describe('scripts/release/guard.mjs: packages and stable releases', () => {
         const slots = { current: readSlot(root), next: null };
         assert.deepEqual(checkStable(ROOT, { slots: { current: null, next: null }, rootFingerprint: root.fingerprint }), [
             'no current root embedded: a stable release needs the production root key and its fingerprint in every language',
-            'contract/pending/ still has list-api-key-signing-keys.yaml: a stable release covers only operations published on production',
+            'contract/pending/ still has create-webhook.yaml, delete-webhook.yaml, get-webhook-details.yaml, list-api-key-signing-keys.yaml, list-webhooks.yaml: a stable release covers only operations published on production',
         ]);
         const dir = copyOf(['contract/openapi.json']);
         try {

@@ -650,6 +650,85 @@
       "maxLimit": 50
     },
     {
+      "name": "listWebhooks_three_pages",
+      "description": "listWebhooks: the cursor is the webhookId of the last item.",
+      "operationId": "listWebhooks",
+      "paging": "cursor",
+      "cursorField": "webhookId",
+      "limit": 2,
+      "pages": [
+        {
+          "request": {
+            "startingAfter": null,
+            "limit": 2
+          },
+          "response": {
+            "limit": 2,
+            "hasMore": true,
+            "items": [
+              {
+                "webhookId": "6630f1c2a9e4b5d7c8e90001",
+                "extra": "item 1"
+              },
+              {
+                "webhookId": "6630f1c2a9e4b5d7c8e90002",
+                "extra": "item 2"
+              }
+            ],
+            "startingAfter": "6630f1c2a9e4b5d7c8e90002"
+          }
+        },
+        {
+          "request": {
+            "startingAfter": "6630f1c2a9e4b5d7c8e90002",
+            "limit": 2
+          },
+          "response": {
+            "limit": 2,
+            "hasMore": true,
+            "items": [
+              {
+                "webhookId": "6630f1c2a9e4b5d7c8e90003",
+                "extra": "item 3"
+              },
+              {
+                "webhookId": "6630f1c2a9e4b5d7c8e90004",
+                "extra": "item 4"
+              }
+            ],
+            "startingAfter": "6630f1c2a9e4b5d7c8e90004"
+          }
+        },
+        {
+          "request": {
+            "startingAfter": "6630f1c2a9e4b5d7c8e90004",
+            "limit": 2
+          },
+          "response": {
+            "limit": 2,
+            "hasMore": false,
+            "items": [
+              {
+                "webhookId": "6630f1c2a9e4b5d7c8e90005",
+                "extra": "item 5"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "items": [
+          "6630f1c2a9e4b5d7c8e90001",
+          "6630f1c2a9e4b5d7c8e90002",
+          "6630f1c2a9e4b5d7c8e90003",
+          "6630f1c2a9e4b5d7c8e90004",
+          "6630f1c2a9e4b5d7c8e90005"
+        ],
+        "stop": "end"
+      },
+      "maxLimit": 100
+    },
+    {
       "name": "default_limit",
       "description": "No limit given: the operation's maximum, 50.",
       "operationId": "listVaults",

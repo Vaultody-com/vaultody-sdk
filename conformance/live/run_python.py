@@ -332,6 +332,10 @@ async def run(client_kind, out):
 
     async def run_case(spec):
         result = {"id": spec["id"], "group": spec["group"], "op": spec["op"], "class": spec["class"], "kind": spec["kind"]}
+        required = next((name for name in spec.get("requires", []) if fixture.get(name) is None), None)
+        if required is not None:
+            result["skipped"] = "no fixture." + required
+            return result
         params, missing = resolved(spec["params"])
         if missing:
             result["skipped"] = "no " + missing

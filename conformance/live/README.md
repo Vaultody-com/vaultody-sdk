@@ -33,6 +33,7 @@ VAULTODY_BASE_URL=https://<the environment's API host> \
 | `VAULTODY_CONFORMANCE_PHP` | `php` | PHP 8.2+, or `docker:<image>` (such as `docker:php:8.4-cli`): only the repository is mounted, read only; the fixture goes in on stdin and the results come back on stdout |
 | `VAULTODY_CONFORMANCE_FIXTURE` | discovered | a fixture file to use instead of `discover.js` |
 | `VAULTODY_CONFORMANCE_TRANSACTION_REQUEST_ID` | none | a transaction request of the API key's client, for `getTransactionRequestDetails` (no list operation returns one) |
+| `VAULTODY_CONFORMANCE_WEBHOOKS` | off | `1`: run the webhook cases; the API key must have the four webhook operations granted |
 | `VAULTODY_CONFORMANCE_CASES` | all | only these case ids, comma-separated (to repeat a few) |
 | `VAULTODY_CONFORMANCE_RPS` | SDK default (5) | the clients' own request rate (discovery included) |
 | `VAULTODY_CONFORMANCE_BURST` | 0 (off) | the 429 check: that many reads at once, then one write (below) |
@@ -68,10 +69,12 @@ VAULTODY_BASE_URL=https://<the environment's API host> \
 | read (GET) | every GET: `listVaults` (main and test), `listVaultsByAssetId`, `listAssetsByVault`, `listTransactionsByVault`, `listVaultAccounts`, `getVaultAccountById`, `listAssetsByVaultAccountId`, `listTransactionsByVaultAccount`, `getAddressBalance`, `listAddressesByVaultAccountId`, `listSupportedAssets`, `encodeXrpAddress`, `decodeXrpAddress`, `tronResourceOverview`, `getTransactionDetails`, `getTransactionRequestDetails` (and an unknown id: a typed 404), `listUtxos`, `listApiKeySigningKeys` |
 | read-post | `validateAddress`, `estimateTransactionFeeByAssetId`, `validateUtxoTransfer` (a dry run: nothing created, no UTXO reserved) |
 | safe-write | `generateDepositAddress` (a test-network address labelled `sdk-conformance-<client>-<run>`), `addAssetToVaultAccount` (the asset an address already holds, on that address: the API's "already added" answer, which writes nothing) |
+| webhooks (only with `VAULTODY_CONFORMANCE_WEBHOOKS=1`) | `listWebhooks`, `getWebhookDetails` of its first webhook and of an unknown id (a typed 404 `resource_not_found`); `createWebhook` and `deleteWebhook` (an unknown id) refused 403 `api_keypair_required`, because the run's API key has no request-signing key, so nothing is created or deleted and nothing waits for an approval |
 | negative | a wrong passphrase (a typed `AuthenticationError`, sent once); an invalid enum and an unknown param (`ParameterError`, nothing sent); response-signing roots against an environment that does not sign (`rootsOnUnsignedOrigin`: a client given the vectors' TEST-ONLY root refuses the unsigned answer as `ResponseVerificationError` `missing`, sent once, with its own in-memory pin store); the 429 burst (off by default) |
 
 **Not run live**, because funds move or a phone approval is needed, or a real account would change:
-`createVaultAccount`, `updateVaultAccount`, `tronResourceManagement`, and the six transfer operations
+`createVaultAccount`, `updateVaultAccount`, `tronResourceManagement`, a `createWebhook` or `deleteWebhook` that is carried out (it needs
+an API key with a request-signing key, and waits for an owner's approval; at most 3 such requests may wait per account), and the six transfer operations
 (`createSingleTransfer`, `createMultipleTransfer`, `createUtxoTransfer`, `createBatchTransactionRequest`,
 `gasSponsorshipTransfer`, `createTronContractInteractionRequest`). Each language runs every one of them against
 the mock gateway with the API reference's examples (`node/packages/sdk/test/methods.test.js`,

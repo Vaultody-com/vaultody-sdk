@@ -240,6 +240,26 @@
       }
     },
     {
+      "name": "delete_without_body",
+      "description": "DELETE sends no body (deleteWebhook): the body line is empty, as on a GET, and the context goes in the query.",
+      "secret": "9PRj8ICIohJMpg==",
+      "request": {
+        "timestamp": "1794201000",
+        "method": "DELETE",
+        "path": "/webhooks/6a29c0f1e4b0a2000731c2d4",
+        "apiVersion": "2026-03-20",
+        "passphrase": "TEST-ONLY passphrase 7",
+        "nonce": "6f1c2a9e0b5d47c8a9e4f0a1c2b3d4e5",
+        "query": "context=yes",
+        "body": ""
+      },
+      "expected": {
+        "signedString": "v2\n1794201000\nDELETE\n/webhooks/6a29c0f1e4b0a2000731c2d4\n2026-03-20\nTEST-ONLY passphrase 7\n6f1c2a9e0b5d47c8a9e4f0a1c2b3d4e5\ncontext=yes\n",
+        "signedStringBase64": "djIKMTc5NDIwMTAwMApERUxFVEUKL3dlYmhvb2tzLzZhMjljMGYxZTRiMGEyMDAwNzMxYzJkNAoyMDI2LTAzLTIwClRFU1QtT05MWSBwYXNzcGhyYXNlIDcKNmYxYzJhOWUwYjVkNDdjOGE5ZTRmMGExYzJiM2Q0ZTUKY29udGV4dD15ZXMK",
+        "signature": "cMCu/vAUysxUQrVHQ+IppGJyjMHI0HaTPyBN7B7gE7c="
+      }
+    },
+    {
       "name": "percent_encoded_path",
       "description": "A path parameter percent-encoded on the request line is signed in that form, not decoded.",
       "secret": "9PRj8ICIohJMpg==",

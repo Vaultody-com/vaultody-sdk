@@ -56,7 +56,8 @@ function judge(result, spec) {
         return { verdict: ok ? 'PASS' : 'FAIL', note: `${result.outcome === 'error' ? errorText(error) : 'no error'}, ${result.requests} sent` };
     }
     if (spec.expectError) {
-        return { verdict: result.outcome === 'error' && typed4xx(error) ? 'PASS' : 'FAIL', note: result.outcome === 'error' ? errorText(error) : 'answered 2xx' };
+        const ok = result.outcome === 'error' && typed4xx(error) && (spec.expectError.code === undefined || error.code === spec.expectError.code);
+        return { verdict: ok ? 'PASS' : 'FAIL', note: result.outcome === 'error' ? errorText(error) : 'answered 2xx' };
     }
     if (result.outcome === 'error') {
         if (spec.acceptTyped4xx && typed4xx(error)) {
