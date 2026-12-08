@@ -49,10 +49,10 @@ final class MockGateway
         return 'http://127.0.0.1:' . $this->port;
     }
 
-    /** Clears the script, the vault lists, the replay records and the request log. */
+    /** Clears the script, the vault lists, the webhooks, the replay records and the request log. */
     public function reset(): void
     {
-        $this->write(['script' => [], 'vaults' => ['main' => [], 'test' => []], 'signingKeys' => [], 'nonces' => new stdClass()]);
+        $this->write(['script' => [], 'vaults' => ['main' => [], 'test' => []], 'signingKeys' => [], 'webhooks' => [], 'nonces' => new stdClass()]);
         file_put_contents($this->dir . '/requests.jsonl', '');
     }
 
@@ -66,6 +66,31 @@ final class MockGateway
     public function set(array $values): void
     {
         $this->change(static fn (array $state): array => $values + $state);
+    }
+
+    /** @return list<array<string, mixed>> the webhooks the mock holds, oldest first, each with its signingSecret */
+    public function webhooks(): array
+    {
+        return json_decode((string) file_get_contents($this->dir . '/state.json'), true)['webhooks'] ?? [];
+    }
+
+    /**
+     * Changes a webhook the mock holds, as an owner's approval in the mobile app does: ['status' => 'active',
+     * 'receivesEvents' => true].
+     *
+     * @param array<string, mixed> $fields
+     */
+    public function updateWebhook(string $webhookId, array $fields): void
+    {
+        $this->change(static function (array $state) use ($webhookId, $fields): array {
+            foreach ($state['webhooks'] as $index => $webhook) {
+                if ($webhook['webhookId'] === $webhookId) {
+                    $state['webhooks'][$index] = $fields + $webhook;
+                }
+            }
+
+            return $state;
+        });
     }
 
     /** @return list<array<string, mixed>> */

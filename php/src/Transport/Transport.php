@@ -101,7 +101,7 @@ final class Transport
         'apiKey', 'apiSecret', 'passphrase', 'baseUrl', 'signer', 'privateKeyFile', 'verifySignerSignatures',
         'responseSignature', 'roots', 'vaultKeysFile', 'vaultKeyStore', 'pinnedVaultKeys', 'requireAddressPaths', 'onSecurityEvent', 'logger',
         'maxRequestsPerSecond', 'timeoutSeconds', 'connectTimeoutSeconds', 'caBundle', 'httpClient', 'apiVersion', 'maxClockSkewSeconds',
-        'clock', 'monotonic', 'sleep', 'random', 'embeddedRoots', 'sdkVersion',
+        'clock', 'monotonic', 'sleep', 'random', 'nonce', 'embeddedRoots', 'sdkVersion',
     ];
     // A stable release: X.Y.Z, without -rc.N.
     private const STABLE_VERSION = '/^[0-9]+\.[0-9]+\.[0-9]+$/D';
@@ -150,6 +150,8 @@ final class Transport
     private $sleepMs;
     /** @var callable(): float */
     private $random;
+    /** @var (callable(): string)|null the nonce of each new signing; null: a fresh random one (Keys) */
+    private $nonce;
 
     private ?bool $latched = null;
     /** Whether the signed read before the first write was answered (signedReadBeforeWrite). */
@@ -283,6 +285,8 @@ final class Transport
             }
         };
         $this->random = $options['random'] ?? static fn (): float => random_int(0, PHP_INT_MAX - 1) / PHP_INT_MAX;
+        // Unsupported, for tests only (the request vectors fix the nonce): where a new signing takes its nonce from.
+        $this->nonce = $options['nonce'] ?? null;
 
         $perSecond = (float) ($options['maxRequestsPerSecond'] ?? 5);
         $this->limiter = new RateLimiter($perSecond, max(1.0, $perSecond), $this->monotonic, $this->sleepMs);
@@ -740,7 +744,7 @@ final class Transport
             'body' => $body,
             'apiVersion' => $this->apiVersion,
             'timestamp' => (string) ($this->clock)(),
-            'nonce' => $nonce,
+            'nonce' => $nonce ?? ($this->nonce === null ? null : ($this->nonce)()),
         ]);
         $headers = Keys::signHmacV2Request(['apiKey' => $this->apiKey->getValue(), 'apiSecret' => $this->apiSecret->getValue(), 'passphrase' => $this->passphrase->getValue()], $fields);
 

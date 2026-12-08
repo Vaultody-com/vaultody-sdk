@@ -3,8 +3,8 @@
 The official Vaultody SDK for PHP, namespace `Vaultody\Sdk\`. PHP 8.2+, built-in extensions only: curl,
 json, openssl, sodium (and hash). No Composer runtime dependencies.
 
-One method for every documented operation of API version `2026-03-20` (32, `listApiKeySigningKeys`
-still pending in the docs), grouped and named as the docs group and name them.
+One method for every documented operation of API version `2026-03-20` (36; `listApiKeySigningKeys` and the four
+webhook operations still pending in the docs), grouped and named as the docs group and name them.
 
 ## Calling the API
 
@@ -48,7 +48,8 @@ $page->items; $page->hasMore; $next = $page->nextPage();
   `minimize-dust` in `createMultipleTransfer` and `minimize_dust` in `estimateTransactionFeeByAssetId`. A
   `null` optional param is left out. Answers are not checked this way: an enum value the API adds later
   reads as it came.
-- **The one call option is `context`**, a string the API returns unchanged (`$result->meta->context`).
+- **The one call option is `context`**, a string the API returns unchanged (`$result->meta->context`); it goes
+  in the query of a GET or DELETE, in the body of a POST or PUT.
 - **Answers are typed models** (`Vaultody\Sdk\Model\*`): each documented field a readonly property,
   `$model->raw` the object exactly as it came (undocumented fields too). A field missing or of another JSON
   type than documented is `null` in its property (a list: `[]`) and stays in `raw`; reading never throws.
@@ -136,9 +137,51 @@ The methods are the only way to call the API; the client exposes no lower-level 
 |---|---|---|
 | `listApiKeySigningKeys` | `GET /api-keys/current/signing-keys` (no params; pending in the docs) | `Page<ApiKeySigningKey>`, whole on one page |
 
+### webhooks
+
+Beside `verify`, which checks deliveries (above), the API's webhook operations, pending in the docs:
+
+| Method | Request | Returns |
+|---|---|---|
+| `createWebhook` | `POST /webhooks` | `Webhook` with `signingSecret` (write) |
+| `listWebhooks` | `GET /webhooks` | `Page<Webhook>`, up to 100 a page, no `signingSecret` |
+| `getWebhookDetails` | `GET /webhooks/{webhookId}` | `Webhook` |
+| `deleteWebhook` | `DELETE /webhooks/{webhookId}` (no body: `context` goes in the query) | `Webhook` (write) |
+
+```php
+$webhook = $vaultody->webhooks->createWebhook([
+    'url' => 'https://hooks.example.com/vaultody',
+    'events' => ['INCOMING_CONFIRMED_COIN_TX', 'INCOMING_CONFIRMED_TOKEN_TX'],
+    'vaultIds' => ['66d866bd469e1d00079d91d5'],
+    'description' => 'Deposits',
+]);
+$secret = $webhook->signingSecret;  // shown only in this answer: store it at once
+
+// pending_approval until an account owner approves it in the Vaultody mobile app (poll from a worker or cron job)
+$status = $vaultody->webhooks->getWebhookDetails(['webhookId' => $webhook->webhookId])->status;  // 'active' once approved
+
+// at the webhook's URL: check each delivery with the stored secret
+$event = $vaultody->webhooks->verify(file_get_contents('php://input'), getallheaders(), $secret);
+```
+
+- `signingSecret` (64 hexadecimal characters, used as the text it is) is in `createWebhook`'s answer only. A create
+  sent again with the same `x-api-nonce`, which the SDK does itself when it resends a write whose answer was lost, gets
+  the first answer back (`meta->replayed` true) without `signingSecret`, with `signingSecretLast4` only; a lost secret
+  can't be shown again: delete the webhook and create a new one. A create whose outcome can't be learned throws
+  `RequestOutcomeUnknownError`: look with `listWebhooks` before creating it again (sent again with a new nonce after
+  the first went through, it is refused with `ConflictError` `already_exists`).
+- `NotFoundError` `resource_not_found` from `getWebhookDetails` for a webhook you created means it was rejected or
+  deleted.
+- `deleteWebhook` makes it `deletion_pending` until an owner approves; it keeps receiving events meanwhile
+  (`receivesEvents` true). A webhook still waiting for approval of its creation can't be deleted (`ConflictError`
+  `webhook_not_deletable`); a repeated delete answers the webhook as it is.
+- A `Webhooks` made without the client (`new Webhooks()`) verifies deliveries only; its four operations throw
+  `ConfigurationError`.
+
 The operation table behind the methods is `Vaultody\Sdk\Operations::ALL`; `scripts/coverage.mjs` checks it
-and the client's methods (found by reflection, `bin/surface.php`) against `contract/openapi.json`, and
-`tests/ApiMethodsTest.php` checks every param type and every model field against it too.
+and the client's methods (found by reflection, `bin/surface.php`) against `contract/openapi.json` (the pending
+operations against their docs files in `contract/pending/`), and `tests/ApiMethodsTest.php` checks every param type
+and every model field against them too.
 
 ## What every call does
 
@@ -249,8 +292,9 @@ A minimal runner (every `tests/*Test.php` returns name => closure), so the tests
 shared vector set, unit tests, and the transport and every client method against a local mock gateway
 (`tests/support/`, started with `php -S`) that checks request signatures, applies the gateway's replay rules
 and signs its answers with the TEST-ONLY keys of the vectors. Each method's test sends the documented
-request example and reads the documented answer and error examples of `contract/openapi.json`. Without
-composer, `src/autoload.php` stands in for composer's autoloader.
+request example and reads the documented answer and error examples of `contract/openapi.json`; the webhook
+operations, whose pending docs give no answer examples, are answered by the mock from its own state, as the API
+does. Without composer, `src/autoload.php` stands in for composer's autoloader.
 
 Packagist reads a read-only mirror of this directory (`vaultody-sdk-php`). Release candidate:
 `composer require "vaultody/sdk:^0.9@RC"`.

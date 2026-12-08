@@ -24,10 +24,11 @@ use Vaultody\Sdk\Transport\Transport;
  *   foreach ($page as $vault) { ... }                            // every page, fetched as needed
  *   $request = $vaultody->transactions->createSingleTransfer([...], ['context' => 'order-7']);
  *
- * One group per docs group, one method per documented operation, named by its operationId. Every call is
- * signed, every response is verified before it is read, and every vault address is checked against the
- * vault's pinned xpub. The methods are the only way in: each checks its params against the documented
- * contract before anything is sent, so the client hands out no lower-level request call.
+ * One group per docs group, one method per documented operation, named by its operationId; `webhooks` also
+ * verifies deliveries (Webhooks::verify). Every call is signed, every response is verified before it is read,
+ * and every vault address is checked against the vault's pinned xpub. The methods are the only way in: each
+ * checks its params against the documented contract before anything is sent, so the client hands out no
+ * lower-level request call.
  */
 final class Vaultody
 {
@@ -51,7 +52,7 @@ final class Vaultody
         $this->assetsAddresses = new AssetsAddresses($this->transport);
         $this->transactions = new Transactions($this->transport);
         $this->apiKeys = new ApiKeys($this->transport);
-        $this->webhooks = new Webhooks();
+        $this->webhooks = new Webhooks($this->transport);
     }
 
     /**

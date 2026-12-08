@@ -20,12 +20,13 @@ final class Operation
     public const ADDRESSES_ADD_ASSET = 'add_asset';
 
     /**
-     * @param 'GET'|'POST'|'PUT' $method
+     * @param 'GET'|'POST'|'PUT'|'DELETE' $method
      * @param 'read'|'write' $retry read: retried and re-signed freely (GET and the POSTs that change nothing);
      *        write: never re-signed with a new nonce once it may have reached the gateway
      * @param list<string> $pathParams the {names} of $path
      * @param list<string> $queryParams query parameters, in the order they are sent
-     * @param bool $hasBody POST/PUT: every other param goes in data.item, and context next to data
+     * @param bool $hasBody POST/PUT: every other param goes in data.item, and context next to data; GET/DELETE: no
+     *        body and no content-type, context in the query
      * @param 'none'|'cursor'|'offset' $paging
      * @param ?string $addresses one of the ADDRESSES_* constants when the answer carries vault addresses
      * @param bool $vaultList the answer lists vaults with their xpubs: compared with the pins, new ones pinned

@@ -58,12 +58,17 @@ return [
         $surface = Surface::describe($client);
         check($surface['language'] === 'php', 'language');
         $methods = $surface['clients']['php'];
-        check(count($methods) === 32 && count(Operations::ALL) === 32, 'methods ' . count($methods));
+        check(count($methods) === 36 && count(Operations::ALL) === 36, 'methods ' . count($methods));
         $ids = array_column($methods, 'operationId');
         sort($ids);
         $table = array_column(Operations::ALL, 'operationId');
         sort($table);
-        check($ids === $table && count(array_unique($ids)) === 32, 'one method per operation of the table');
+        check($ids === $table && count(array_unique($ids)) === 36, 'one method per operation of the table');
+        $perNamespace = array_count_values(array_column($methods, 'namespace'));
+        ksort($perNamespace);
+        check($perNamespace === ['apiKeys' => 1, 'assetsAddresses' => 9, 'transactions' => 11, 'vaultAccounts' => 7, 'vaults' => 4, 'webhooks' => 4], 'per namespace ' . json_encode($perNamespace));
+        // webhooks.verify checks deliveries: no operation, so not in the surface.
+        check(!in_array('verify', array_column($methods, 'method'), true), 'verify is no operation');
         foreach ($methods as $method) {
             check($method['method'] === $method['operationId'], 'named by its operationId: ' . $method['method']);
             check($method['namespace'] === Operations::get($method['operationId'])['group'], 'in its docs group: ' . $method['method']);

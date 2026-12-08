@@ -13,6 +13,7 @@ use Vaultody\Sdk\Exception\VaultodyError;
 use Vaultody\Sdk\Http\HttpClient;
 use Vaultody\Sdk\Http\HttpRequest;
 use Vaultody\Sdk\Http\HttpResponse;
+use Vaultody\Sdk\Operations;
 use Vaultody\Sdk\Pagination;
 use Vaultody\Sdk\RequestTarget;
 use Vaultody\Sdk\Retry;
@@ -20,6 +21,8 @@ use Vaultody\Sdk\TransportErrors;
 use Vaultody\Sdk\VaultKeys\MemoryVaultKeyStore;
 use Vaultody\Sdk\Vaultody;
 use Vaultody\Sdk\Webhooks;
+
+require_once __DIR__ . '/support/RecordingLogger.php';
 
 $tests = [];
 
@@ -121,6 +124,31 @@ foreach (vectors('path-encoding-v1.json')['cases'] as $vector) {
         check($target === $vector['expected']['target'], 'target ' . $target);
     };
 }
+// The DELETE case through the client: deleteWebhook sends no body, so its context goes in the query.
+$tests['path-encoding-v1.json delete_context_in_query through the client: deleteWebhook sends exactly this target'] = static function (): void {
+    $vector = array_values(array_filter(vectors('path-encoding-v1.json')['cases'], static fn (array $case): bool => $case['name'] === 'delete_context_in_query'))[0];
+    $http = new class () implements HttpClient {
+        /** @var list<HttpRequest> */
+        public array $sent = [];
+
+        public function send(HttpRequest $request): HttpResponse
+        {
+            $this->sent[] = $request;
+
+            return new HttpResponse(200, [], '{"data":{"item":{}}}');
+        }
+    };
+    // An unsigned answer is accepted (a release candidate before production signs), whatever roots this build embeds.
+    $client = new Vaultody([
+        'apiKey' => 'TEST-ONLY-key', 'apiSecret' => 'VEVTVC1PTkxZ', 'passphrase' => 'TEST-ONLY-passphrase',
+        'httpClient' => $http, 'logger' => new RecordingLogger(), 'responseSignature' => 'when-present', 'sdkVersion' => '0.9.0-rc.1',
+    ]);
+    $client->webhooks->deleteWebhook($vector['pathParams'], ['context' => $vector['query'][0][1]]);
+    check($vector['template'] === Operations::get('deleteWebhook')['path'] && $vector['query'][0][0] === 'context', 'the vector is deleteWebhook with a context');
+    check(count($http->sent) === 1 && $http->sent[0]->method === 'DELETE', 'one DELETE');
+    check($http->sent[0]->url === 'https://rest.vaultody.com' . $vector['expected']['target'], 'target ' . $http->sent[0]->url);
+    check($http->sent[0]->body === '', 'no body');
+};
 $tests['path-encoding: text with no UTF-8 form is refused in the path and in the query'] = static function (): void {
     check(thrown(static fn () => RequestTarget::build('/vaults/{vaultId}/utxos', ['vaultId' => "\xed\xa0\x80"]), ParameterError::class)->code === 'invalid_path_param', 'path');
     check(thrown(static fn () => RequestTarget::build('/supported-assets', [], [['assetUnit', "a\xff"]]), ParameterError::class)->code === 'invalid_query_param', 'query');
