@@ -63,6 +63,12 @@ function callOf(request) {
 
         return ['updateVaultAccount', { vaultId, vaultAccountId, ...body.data.item }, {}];
     }
+    // A DELETE has no body; its context goes in the query.
+    const webhook = /^\/webhooks\/([0-9a-f]{24})$/.exec(request.path);
+    const context = /^context=([A-Za-z0-9]+)$/.exec(request.query);
+    if (request.method === 'DELETE' && webhook && context && request.body === '') {
+        return ['deleteWebhook', { webhookId: webhook[1] }, { context: context[1] }];
+    }
     const balance = /^\/vaults\/([0-9a-f]{24})\/addresses\/([^/]+)\/balance$/.exec(request.path);
     if (request.method === 'GET' && balance && request.query === 'limit=1') {
         return ['getAddressBalance', { vaultId: balance[1], address: decodeURIComponent(balance[2]), limit: 1 }, {}];
@@ -92,6 +98,7 @@ async function sendVector({ request, key = null, apiSecret = CREDENTIALS.apiSecr
         addressRoute(env.gw);
         okRoute(env.gw, 'PUT', /\/edit$/);
         okRoute(env.gw, 'GET', /\/balance$/);
+        okRoute(env.gw, 'DELETE', /^\/webhooks\//);
         let client = env.client;
         if (request.path.startsWith('/v2/')) {
             client = new Vaultody({

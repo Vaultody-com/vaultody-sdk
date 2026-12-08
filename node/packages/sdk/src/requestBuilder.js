@@ -19,7 +19,7 @@ const isPlainObject = value => value !== null && typeof value === 'object' && !A
  * @param {Object} operation an entry of the operation table
  * @param {Object} params path, query and body fields together; undefined values are left out
  * @param {{ context?: string }} [options] context: a value of the caller's own the API returns unchanged (in
- *        the query of a GET, in the body of a POST or PUT)
+ *        the query of a GET or DELETE, in the body of a POST or PUT)
  * @returns {{ method: string, target: string, path: string, query: string, bodyText: string, body: Buffer|null }}
  * @throws {ParameterError} unknown_param, missing_path_param, invalid_path_param, invalid_query_param,
  *         invalid_context, body_too_large

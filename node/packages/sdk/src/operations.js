@@ -2,8 +2,8 @@
 
 /**
  * The operation table: one entry per documented operation, the data the transport builds a request from.
- * Written by hand from the published OpenAPI document (contract/openapi.json; listApiKeySigningKeys from
- * contract/pending/): scripts/coverage.mjs checks every entry's method, path and parameters against it, and
+ * Written by hand from the published OpenAPI document (contract/openapi.json; listApiKeySigningKeys and the four
+ * webhook operations from contract/pending/): scripts/coverage.mjs checks every entry's method, path and parameters against it, and
  * test/contract.test.js checks every parameter's schema. contract/overlay.json gives what the document does
  * not say:
  *  - retry: 'read' (GET, and the POSTs that change nothing) is retried and re-signed freely; 'write' is never
@@ -31,6 +31,8 @@ const STRING = { type: 'string' };
 const BOOLEAN = { type: 'boolean' };
 // The page size: the document says at most 50 on every list; less than 1 is refused here.
 const LIMIT = { type: 'integer', minimum: 1, maximum: 50 };
+// listWebhooks (pending in the docs) takes pages of up to 100.
+const WEBHOOK_LIMIT = { type: 'integer', minimum: 1, maximum: 100 };
 const oneOf = (...values) => ({ type: 'string', enum: values });
 const objectOf = (properties, required = []) => ({ type: 'object', properties, required });
 const arrayOf = items => ({ type: 'array', items });
@@ -143,9 +145,20 @@ const OPERATIONS = Object.freeze([
         body('isHiddenInDashboard', BOOLEAN, REQUIRED),
         body('name', STRING, REQUIRED),
     ]),
+    // Pending in the docs: the header of each contract/pending/webhooks/ file names the request's fields.
+    op('createWebhook', 'POST', '/webhooks', { retry: 'write' }, [
+        body('description', STRING),
+        body('events', arrayOf(STRING), REQUIRED),
+        body('url', STRING, REQUIRED),
+        body('vaultIds', arrayOf(STRING), REQUIRED),
+    ]),
     op('decodeXrpAddress', 'GET', '/utils/xrp/{network}/addresses/decode/{xAddress}', { retry: 'read' }, [
         path('network', oneOf('mainnet', 'testnet')),
         path('xAddress'),
+    ]),
+    // A DELETE sends no body: the context, when given, goes in the query (requestBuilder.js).
+    op('deleteWebhook', 'DELETE', '/webhooks/{webhookId}', { retry: 'write' }, [
+        path('webhookId'),
     ]),
     op('encodeXrpAddress', 'GET', '/utils/xrp/{network}/addresses/encode/{classicAddress}/{addressTag}', { retry: 'read' }, [
         path('addressTag'),
@@ -207,6 +220,9 @@ const OPERATIONS = Object.freeze([
     op('getVaultAccountById', 'GET', '/vaults/{vaultId}/vault-accounts/{vaultAccountId}/details', { retry: 'read' }, [
         path('vaultAccountId'),
         path('vaultId'),
+    ]),
+    op('getWebhookDetails', 'GET', '/webhooks/{webhookId}', { retry: 'read' }, [
+        path('webhookId'),
     ]),
     op('listAddressesByVaultAccountId', 'GET', '/vaults/{vaultId}/vault-accounts/{vaultAccountId}/list-addresses', { paging: 'cursor', retry: 'read', cursorField: 'addressId', maxLimit: 50 }, [
         query('assetId', STRING),
@@ -272,6 +288,10 @@ const OPERATIONS = Object.freeze([
         path('assetId'),
         path('blockchain', BLOCKCHAIN),
         path('networkType', NETWORK_TYPE),
+    ]),
+    op('listWebhooks', 'GET', '/webhooks', { paging: 'cursor', retry: 'read', cursorField: 'webhookId', maxLimit: 100 }, [
+        query('limit', WEBHOOK_LIMIT),
+        query('startingAfter', STRING),
     ]),
     op('tronResourceManagement', 'POST', '/vaults/{vaultId}/{blockchain}/{network}/addresses/{fromAddress}/manage-resource', { retry: 'write' }, [
         path('blockchain', oneOf('tron')),

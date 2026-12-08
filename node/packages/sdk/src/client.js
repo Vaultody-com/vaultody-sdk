@@ -3,8 +3,8 @@
 /**
  * The Vaultody client: credentials, the transport, response verification, vault xpub pins and address
  * checks, retries, the rate limiter, paging and webhooks, and the API methods: one namespace per group of the
- * API reference (vaults, vaultAccounts, assetsAddresses, transactions, apiKeys), one method per documented
- * operation (api/).
+ * API reference (vaults, vaultAccounts, assetsAddresses, transactions, apiKeys, webhooks), one method per
+ * documented operation (api/).
  */
 
 const util = require('node:util');
@@ -84,7 +84,7 @@ function readBaseUrl(value) {
     return url;
 }
 
-const METHODS = new Set(['GET', 'POST', 'PUT']);
+const METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE']);
 const PARAM_IN = new Set(['path', 'query', 'body']);
 
 /**
@@ -357,13 +357,10 @@ class Vaultody {
             listVaultPages: type => this.#paginate('listVaults', { networkType: type }),
         });
 
-        // The API methods, one namespace per group of the API reference.
+        // The API methods, one namespace per group of the API reference. The webhooks namespace also holds verify,
+        // which checks a delivery and calls nothing, so it is no operation.
         const invoke = (operationId, params, options) => this.#invoke(operationId, params, options);
-        for (const [namespace, Group] of Object.entries(NAMESPACES)) {
-            this[namespace] = Object.freeze(new Group(invoke));
-        }
-
-        this.webhooks = Object.freeze({
+        const webhookDeliveries = {
             /**
              * Verifies a webhook delivery and reads its event (webhooks.js).
              *
@@ -379,7 +376,11 @@ class Vaultody {
 
                 return verifyWebhook(rawBody, headers, use);
             },
-        });
+        };
+        for (const [namespace, Group] of Object.entries(NAMESPACES)) {
+            const group = new Group(invoke);
+            this[namespace] = Object.freeze(namespace === 'webhooks' ? Object.assign(group, webhookDeliveries) : group);
+        }
     }
 
     #readStore(options, warn) {

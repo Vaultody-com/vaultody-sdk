@@ -1,7 +1,7 @@
 'use strict';
 
 // The hand-written parts of the surface against the published OpenAPI document (contract/openapi.json) and the
-// pending operation (contract/pending/):
+// pending operations (contract/pending/):
 //  - every param schema in the operation table (what the API methods check values against): type, enum,
 //    maximum, nested fields and their required flags;
 //  - every model (the *Params and *Result typedefs in src/api/): the same field names at every depth, the same
@@ -17,8 +17,15 @@ const { OPERATIONS } = require('../src/operations');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const OPENAPI = JSON.parse(readFileSync(path.join(ROOT, 'contract', 'openapi.json'), 'utf8'));
-const PENDING_FILE = path.join(ROOT, 'contract', 'pending', 'api-keys', 'list-api-key-signing-keys.yaml');
+const PENDING_DIR = path.join(ROOT, 'contract', 'pending');
+const PENDING_FILE = path.join(PENDING_DIR, 'api-keys', 'list-api-key-signing-keys.yaml');
 const PENDING = readFileSync(PENDING_FILE, 'utf8');
+/** operationId → the text of its docs file, for every operation in contract/pending/. */
+const PENDING_FILES = new Map(readdirSync(PENDING_DIR, { recursive: true }).filter(name => name.endsWith('.yaml')).map(name => {
+    const text = readFileSync(path.join(PENDING_DIR, name), 'utf8');
+
+    return [/^operationId: (\S+)$/m.exec(text)[1], text];
+}));
 const API_DIR = path.resolve(__dirname, '..', 'src', 'api');
 
 const capitalised = name => name[0].toUpperCase() + name.slice(1);
@@ -60,19 +67,52 @@ function documented() {
 
 const DOCUMENTED = documented();
 
-/** The response fields of the pending operation: the `fields:` map of its docs file, typed by their examples. */
-function pendingResult() {
-    const block = PENDING.slice(PENDING.indexOf('\nfields:\n') + '\nfields:\n'.length).split('\n');
+/**
+ * The fields of a pending operation: the `fields:` map of its docs file, typed by their examples (a list is a list of
+ * strings; an integer described as "at most N" has that maximum).
+ */
+function pendingFields(text) {
+    const block = text.slice(text.indexOf('\nfields:\n') + '\nfields:\n'.length).split('\n');
     const properties = {};
     for (const line of block) {
-        const match = /^ {2}"([A-Za-z0-9]+)": \{.*example: (.+) \}$/.exec(line);
+        const match = /^ {2}"([A-Za-z0-9]+)": \{ description: "(.*)", example: (.+) \}$/.exec(line);
         if (!match) {
             break;
         }
-        properties[match[1]] = { type: /^[0-9]+$/.test(match[2]) ? 'integer' : 'string' };
+        const [, name, description, example] = match;
+        if (/^\[/.test(example)) {
+            properties[name] = { type: 'array', items: { type: 'string' } };
+        } else if (/^(true|false)$/.test(example)) {
+            properties[name] = { type: 'boolean' };
+        } else if (/^[0-9]+$/.test(example)) {
+            const most = /at most ([0-9]+)/.exec(description);
+            properties[name] = most ? { type: 'integer', maximum: Number(most[1]) } : { type: 'integer' };
+        } else {
+            properties[name] = { type: 'string' };
+        }
     }
 
     return { type: 'object', properties };
+}
+
+/** The response fields of the pending listApiKeySigningKeys. */
+const pendingResult = () => pendingFields(PENDING);
+
+/**
+ * A pending operation's request and answer, from its docs file: each param of the table is one of the file's fields;
+ * the answer has every field but the query parameters.
+ */
+function pendingOperation(entry) {
+    const fields = pendingFields(PENDING_FILES.get(entry.operationId)).properties;
+    const params = Object.fromEntries(entry.params.map(param => [param.name, fields[param.name]]));
+    const queryOnly = new Set(entry.params.filter(param => param.in === 'query').map(param => param.name));
+    const result = Object.fromEntries(Object.entries(fields).filter(([name]) => !queryOnly.has(name)));
+
+    return {
+        params,
+        required: new Set(entry.params.filter(param => param.required).map(param => param.name)),
+        result: { type: 'object', properties: result },
+    };
 }
 
 // ---- the operation table ----
@@ -121,8 +161,9 @@ describe('the operation table against the document', () => {
 
                 return;
             }
-            const doc = DOCUMENTED.get(entry.operationId);
+            const doc = DOCUMENTED.get(entry.operationId) || (PENDING_FILES.has(entry.operationId) && pendingOperation(entry));
             assert.ok(doc, 'documented');
+            assert.ok(Object.values(doc.params).every(Boolean), 'every param is a field of the docs');
             assert.deepEqual(entry.params.map(param => param.name).sort(), Object.keys(doc.params).sort());
             for (const param of entry.params) {
                 assert.ok(param.schema, `${param.name} has a schema`);
@@ -285,7 +326,7 @@ describe('the models against the document', () => {
                 ];
                 assert.equal(Object.keys(pendingResult().properties).length, 5);
             } else {
-                const doc = DOCUMENTED.get(operationId);
+                const doc = DOCUMENTED.get(operationId) || pendingOperation(entry);
                 problems = [
                     ...compareObject(params, { type: 'object', properties: doc.params }, `${Op}Params`, { request: true, required: doc.required }),
                     ...compareObject(result, doc.result, `${Op}Result`, { request: false }),
@@ -294,6 +335,20 @@ describe('the models against the document', () => {
             assert.deepEqual(problems, []);
         });
     }
+
+    it('the pending webhook operations: the request fields, and the answer every one of them returns', () => {
+        const create = pendingOperation(OPERATIONS.find(entry => entry.operationId === 'createWebhook'));
+        assert.deepEqual(Object.keys(create.params).sort(), ['description', 'events', 'url', 'vaultIds']);
+        assert.deepEqual(create.params.events, { type: 'array', items: { type: 'string' } });
+        assert.equal(Object.keys(create.result.properties).length, 11);
+        assert.deepEqual(create.result.properties.signingSecret, { type: 'string' });
+        const list = pendingOperation(OPERATIONS.find(entry => entry.operationId === 'listWebhooks'));
+        assert.deepEqual(list.params.limit, { type: 'integer', maximum: 100 });
+        for (const operationId of ['listWebhooks', 'getWebhookDetails', 'deleteWebhook']) {
+            const { result } = pendingOperation(OPERATIONS.find(entry => entry.operationId === operationId));
+            assert.deepEqual(Object.keys(result.properties).sort(), Object.keys(create.result.properties).filter(name => name !== 'signingSecret').sort(), operationId);
+        }
+    });
 
     it('every method names its own models', () => {
         let methods = 0;

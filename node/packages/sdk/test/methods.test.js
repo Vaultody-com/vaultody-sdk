@@ -1,7 +1,7 @@
 'use strict';
 
 // Every API method through the whole pipeline, against the mock gateway (conformance/mock-gateway), with the
-// API reference's own examples (contract/openapi.json):
+// API reference's own examples (contract/openapi.json; the pending webhook operations: their docs files'):
 //  - the documented example request: the method and path on the wire, query fields in the query, body fields
 //    in { context, data: { item } }, the context in the query of a GET and the body of a POST or PUT, and a
 //    request the mock's signature check accepts;
@@ -13,7 +13,9 @@
 //    value, an unknown field;
 //  - lists: iterating gives every item, page after page, from the documented cursor field;
 //  - the address-returning operations: addresses checked against the pinned vault xpub, and refused whole when
-//    one does not derive from it; listVaults pins.
+//    one does not derive from it; listVaults pins;
+//  - the webhook operations against the mock's own webhook routes: the secret shown once, approval states, the
+//    DELETE without a body.
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -31,7 +33,7 @@ const CONTEXT = 'order-1842';
 const SIGNING_KEYS = '/api-keys/current/signing-keys';
 
 /** Namespace of each docs group (method names are the operationIds, grouped by docs group). */
-const NAMESPACE = { vaults: 'vaults', 'vault-accounts': 'vaultAccounts', 'assets-addresses': 'assetsAddresses', transactions: 'transactions', 'api-keys': 'apiKeys' };
+const NAMESPACE = { vaults: 'vaults', 'vault-accounts': 'vaultAccounts', 'assets-addresses': 'assetsAddresses', transactions: 'transactions', 'api-keys': 'apiKeys', webhooks: 'webhooks' };
 
 /** The documented operations: method, path, group, example request and answers. */
 function documentedOperations() {
@@ -92,7 +94,89 @@ function documentedOperations() {
         ],
     });
 
+    for (const entry of pendingWebhookOperations()) {
+        out.set(entry.operationId, entry);
+    }
+
     return out;
+}
+
+/**
+ * The pending webhook operations, from their docs files (contract/pending/webhooks/): the request example (or the
+ * fields' examples), an answer made of the fields' examples, and the errors the docs and the error catalogue name.
+ */
+function pendingWebhookOperations() {
+    const dir = path.join(ROOT, 'contract', 'pending', 'webhooks');
+    const read = name => readFileSync(path.join(dir, name), 'utf8');
+    const examples = text => {
+        const fields = {};
+        for (const match of text.matchAll(/^ {2}"([A-Za-z0-9]+)": \{ description: ".*", example: (.+) \}$/gm)) {
+            fields[match[1]] = JSON.parse(match[2]);
+        }
+
+        return fields;
+    };
+    const error = (status, code) => ({ status, body: { apiVersion: '2026-03-20', requestId: '6a29c0f1e4b0a2000731c2e1', error: { code, message: `TEST message for ${code}.` } } });
+    const keypairRequired = error(403, 'api_keypair_required');
+    const notFound = error(404, 'resource_not_found');
+    const answer = (status, data) => ({ status, body: { apiVersion: '2026-03-20', requestId: '6a29c0f1e4b0a2000731c2e0', context: CONTEXT, data } });
+    const itemOf = (fields, names) => Object.fromEntries(names.map(name => [name, fields[name]]));
+    const ITEM = ['webhookId', 'url', 'events', 'vaultIds', 'description', 'status', 'receivesEvents', 'createdThrough', 'createdTimestamp', 'signingSecretLast4'];
+
+    const create = examples(read('create-webhook.yaml'));
+    const createBody = { url: create.url, events: create.events, vaultIds: create.vaultIds, description: create.description };
+    const list = examples(read('list-webhooks.yaml'));
+    const get = examples(read('get-webhook-details.yaml'));
+    const remove = examples(read('delete-webhook.yaml'));
+    const base = { namespace: 'webhooks' };
+
+    return [
+        {
+            ...base,
+            operationId: 'createWebhook',
+            method: 'POST',
+            template: '/webhooks',
+            params: { ...createBody },
+            placement: {},
+            bodyItem: createBody,
+            success: answer(201, { item: { ...itemOf(create, ITEM), signingSecret: create.signingSecret } }),
+            errors: [keypairRequired, error(403, 'api_key_not_allowed_for_wallet'), error(403, 'webhooks_limit_reached'),
+                error(403, 'webhook_pending_requests_limit_reached'), error(409, 'already_exists'), error(409, 'invalid_use_of_http'), error(409, 'invalid_data')],
+        },
+        {
+            ...base,
+            operationId: 'listWebhooks',
+            method: 'GET',
+            template: '/webhooks',
+            params: { limit: list.limit, startingAfter: list.startingAfter },
+            placement: { limit: 'query', startingAfter: 'query' },
+            bodyItem: null,
+            success: answer(200, { limit: list.limit, hasMore: false, items: [itemOf(list, ITEM)] }),
+            errors: [error(401, 'invalid_api_key'), error(403, 'endpoint_not_allowed_for_api_key'), error(400, 'limit_greater_than_allowed')],
+        },
+        {
+            ...base,
+            operationId: 'getWebhookDetails',
+            method: 'GET',
+            template: '/webhooks/{webhookId}',
+            params: { webhookId: get.webhookId },
+            placement: { webhookId: 'path' },
+            bodyItem: null,
+            success: answer(200, { item: itemOf(get, ITEM) }),
+            errors: [notFound, error(403, 'endpoint_not_allowed_for_api_key')],
+        },
+        {
+            ...base,
+            operationId: 'deleteWebhook',
+            method: 'DELETE',
+            template: '/webhooks/{webhookId}',
+            params: { webhookId: remove.webhookId },
+            placement: { webhookId: 'path' },
+            bodyItem: null,
+            success: answer(200, { item: itemOf(remove, ITEM) }),
+            errors: [keypairRequired, notFound, error(409, 'webhook_not_deletable')],
+        },
+    ];
 }
 
 const DOCUMENTED = documentedOperations();
@@ -133,7 +217,7 @@ function wrongValue(schema) {
 }
 
 describe('every operation has its method, in its docs group', () => {
-    it('32 methods: 4 vaults, 7 vaultAccounts, 9 assetsAddresses, 11 transactions, 1 apiKeys', async () => {
+    it('36 methods: 4 vaults, 7 vaultAccounts, 9 assetsAddresses, 11 transactions, 1 apiKeys, 4 webhooks', async () => {
         const env = await setup();
         try {
             const counts = {};
@@ -144,7 +228,7 @@ describe('every operation has its method, in its docs group', () => {
                 assert.equal(fn.operationId, entry.operationId);
                 counts[doc.namespace] = (counts[doc.namespace] || 0) + 1;
             }
-            assert.deepEqual(counts, { vaults: 4, vaultAccounts: 7, assetsAddresses: 9, transactions: 11, apiKeys: 1 });
+            assert.deepEqual(counts, { vaults: 4, vaultAccounts: 7, assetsAddresses: 9, transactions: 11, apiKeys: 1, webhooks: 4 });
             for (const namespace of Object.values(NAMESPACE)) {
                 assert.ok(Object.isFrozen(env.client[namespace]));
             }
@@ -481,12 +565,121 @@ describe('addresses through the methods: checked against the pinned vault xpub',
     }));
 });
 
+describe('webhooks, against the mock gateway\'s own webhook routes', () => {
+    const NEW = { url: 'https://hooks.example.com/vaultody', events: ['INCOMING_CONFIRMED_COIN_TX'], vaultIds: [VAULT], description: 'Deposits' };
+    const thrown = promise => promise.then(() => null, error => error);
+
+    it('createWebhook: pending_approval with its signing secret, which only that answer carries', async () => {
+        const env = await setup({ key: 'ed25519' });
+        try {
+            const created = await env.client.webhooks.createWebhook(NEW, { context: CONTEXT });
+            assert.deepEqual([created.item.status, created.item.receivesEvents, created.item.createdThrough], ['pending_approval', false, 'api']);
+            assert.match(created.item.signingSecret, /^[0-9a-f]{64}$/);
+            assert.equal(created.item.signingSecretLast4, created.item.signingSecret.slice(-4));
+            assert.deepEqual([created.meta.context, created.meta.replayed, created.meta.signature], [CONTEXT, false, 'verified']);
+            const { webhookId } = created.item;
+
+            const details = await env.client.webhooks.getWebhookDetails({ webhookId });
+            assert.equal(details.item.signingSecret, undefined);
+            assert.equal(details.item.signingSecretLast4, created.item.signingSecretLast4);
+            const listed = [];
+            for await (const webhook of env.client.webhooks.listWebhooks()) {
+                listed.push(webhook);
+            }
+            assert.deepEqual(listed.map(webhook => [webhook.webhookId, webhook.status, webhook.signingSecret]), [[webhookId, 'pending_approval', undefined]]);
+        } finally {
+            await env.close();
+        }
+    });
+
+    it('a create whose answer was lost: resent with the same nonce, the replayed first answer has signingSecretLast4 only', async () => {
+        const env = await setup({ key: 'ed25519' });
+        try {
+            env.gw.fault({ when: 'after', drop: true, match: request => request.method === 'POST' && request.path === '/webhooks' });
+            const created = await env.client.webhooks.createWebhook(NEW);
+            assert.equal(created.meta.replayed, true);
+            assert.equal(created.item.signingSecret, undefined);
+            assert.equal(env.gw.webhooks.length, 1);
+            assert.equal(created.item.signingSecretLast4, env.gw.webhooks[0].signingSecretLast4);
+            const posts = env.gw.requests.filter(request => request.method === 'POST' && request.path === '/webhooks');
+            assert.equal(posts.length, 2);
+            assert.equal(posts[0].headers['x-api-nonce'], posts[1].headers['x-api-nonce']);
+        } finally {
+            await env.close();
+        }
+    });
+
+    it('deleteWebhook: no body, the context in the query; refused while the create waits, then deletion_pending', async () => {
+        const env = await setup({ key: 'ed25519' });
+        try {
+            const { item } = await env.client.webhooks.createWebhook(NEW);
+            const refused = await thrown(env.client.webhooks.deleteWebhook({ webhookId: item.webhookId }));
+            assert.ok(refused instanceof sdk.ConflictError, String(refused));
+            assert.equal(refused.code, 'webhook_not_deletable');
+
+            // An owner approves the creation on the phone.
+            Object.assign(env.gw.webhooks[0], { status: 'active', receivesEvents: true });
+            const deleted = await env.client.webhooks.deleteWebhook({ webhookId: item.webhookId }, { context: CONTEXT });
+            assert.deepEqual([deleted.item.status, deleted.item.receivesEvents, deleted.meta.context], ['deletion_pending', true, CONTEXT]);
+            const request = env.gw.requests[env.gw.requests.length - 1];
+            assert.deepEqual([request.method, request.path, request.query], ['DELETE', `/webhooks/${item.webhookId}`, `context=${CONTEXT}`]);
+            assert.equal(request.body.length, 0);
+            assert.equal(request.headers['content-type'], undefined);
+
+            // Asked again while it waits: the webhook as it is.
+            const again = await env.client.webhooks.deleteWebhook({ webhookId: item.webhookId });
+            assert.equal(again.item.status, 'deletion_pending');
+            const unknown = await thrown(env.client.webhooks.getWebhookDetails({ webhookId: '6a29c0f1e4b0a2000731c2ff' }));
+            assert.ok(unknown instanceof sdk.NotFoundError, String(unknown));
+            assert.equal(unknown.code, 'resource_not_found');
+        } finally {
+            await env.close();
+        }
+    });
+
+    it('listWebhooks: every webhook, page after page by webhookId; pages of up to 100', async () => {
+        const env = await setup();
+        try {
+            for (let n = 0; n < 5; n += 1) {
+                env.gw.webhooks.push({
+                    webhookId: `6a29c0f1e4b0a2000731c3${n.toString(16).padStart(2, '0')}`, url: `https://hooks.example.com/${n}`, events: ['INCOMING_CONFIRMED_COIN_TX'],
+                    vaultIds: [VAULT], status: 'active', receivesEvents: true, createdThrough: 'dashboard', createdTimestamp: 1796200000 + n, signingSecretLast4: 'f3a1',
+                });
+            }
+            const ids = [];
+            for await (const webhook of env.client.webhooks.listWebhooks({ limit: 2 })) {
+                ids.push(webhook.webhookId);
+            }
+            assert.deepEqual(ids, env.gw.webhooks.map(webhook => webhook.webhookId));
+            const queries = env.gw.requests.filter(request => request.path === '/webhooks').map(request => Object.fromEntries(new URLSearchParams(request.query)));
+            assert.deepEqual(queries, [{ limit: '2' }, { limit: '2', startingAfter: ids[1] }, { limit: '2', startingAfter: ids[3] }]);
+            assert.equal((await env.client.webhooks.listWebhooks({ limit: 100 })).items.length, 5);
+            const tooMany = await thrown(env.client.webhooks.listWebhooks({ limit: 101 }));
+            assert.ok(tooMany instanceof sdk.ParameterError && tooMany.code === 'invalid_param', String(tooMany));
+        } finally {
+            await env.close();
+        }
+    });
+
+    it('verify stays beside the operations, and is no operation', async () => {
+        const env = await setup();
+        try {
+            assert.equal(typeof env.client.webhooks.verify, 'function');
+            assert.equal(env.client.webhooks.verify.operationId, undefined);
+            assert.ok(Object.isFrozen(env.client.webhooks));
+            assert.throws(() => env.client.webhooks.verify(Buffer.from('{}'), {}), error => error instanceof sdk.ConfigurationError && error.code === 'invalid_webhook_secret');
+        } finally {
+            await env.close();
+        }
+    });
+});
+
 describe('the README', () => {
     it('has one example per method, under its group, with its endpoint, each a call the params check accepts', () => {
         const { validateParams } = require('../src/params');
         const readme = readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
         // Placeholders for the variables the examples use.
-        const names = ['vaultId', 'vaultAccountId', 'assetId', 'address', 'fromAddress', 'toAddress', 'payer', 'utxoId', 'classicAddress', 'xAddress', 'transactionId', 'transactionRequestId'];
+        const names = ['vaultId', 'vaultAccountId', 'assetId', 'address', 'fromAddress', 'toAddress', 'payer', 'utxoId', 'classicAddress', 'xAddress', 'transactionId', 'transactionRequestId', 'webhookId'];
         const seen = new Set();
         let group = null;
         for (const line of readme.split('\n')) {
@@ -495,7 +688,7 @@ describe('the README', () => {
                 group = heading[1];
                 continue;
             }
-            const row = /^\| `([A-Za-z]+)` \| `(GET|POST|PUT) ([^`]+)`[^|]*\| `(.+)` \|$/.exec(line);
+            const row = /^\| `([A-Za-z]+)` \| `(GET|POST|PUT|DELETE) ([^`]+)`[^|]*\| `(.+)` \|$/.exec(line);
             if (!row) {
                 continue;
             }
