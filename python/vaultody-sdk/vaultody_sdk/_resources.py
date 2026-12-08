@@ -1,7 +1,7 @@
 """The API methods: one per documented operation, grouped as the docs group them.
 
-``client.vaults``, ``client.vault_accounts``, ``client.assets_addresses``, ``client.transactions`` and
-``client.api_keys``; each method is the docs operationId in snake_case (``createSingleTransfer`` →
+``client.vaults``, ``client.vault_accounts``, ``client.assets_addresses``, ``client.transactions``,
+``client.api_keys`` and ``client.webhooks``; each method is the docs operationId in snake_case (``createSingleTransfer`` →
 ``client.transactions.create_single_transfer``). Every method is a one-liner into the operation table
 (_operations.py), the single definition of each operation both clients use; the sync and the async classes
 differ only in ``async``/``await``.
@@ -14,6 +14,10 @@ value echoed back in the answer, and, for lists, ``max_items``.
 A single item comes back as ``Item`` (``.item``, ``.meta``). A list comes back as ``Pages`` (sync) or
 ``AsyncPages`` (``async for``): iterating it fetches page after page, each one signed, verified and
 checked like any call; ``.pages()`` gives the pages themselves, with their ``meta``.
+
+``client.webhooks`` also holds ``verify`` (webhooks.py), which checks a delivery and sends nothing: its
+classes here subclass webhooks.Webhooks, so ``verify`` is that class's own, on both clients, and the four
+webhook operations sit beside it. ``verify`` carries no operation mark.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar
 from . import models as m
 from ._core import Item
 from .pagination import AsyncPages, Pages
+from .webhooks import Webhooks as _DeliveryCheck
 
 if sys.version_info >= (3, 11):
     from typing import Unpack
@@ -55,6 +60,15 @@ class _Namespace:
 
     def __repr__(self) -> str:
         return "<vaultody_sdk {} of {!r}>".format(type(self).__name__, self._client)
+
+
+class _WebhooksNamespace(_Namespace, _DeliveryCheck):
+    """The webhook operations beside ``verify``: the namespace of a client, and a webhooks.Webhooks whose
+    ``verify`` it inherits unchanged. ``options`` go to webhooks.Webhooks as they are."""
+
+    def __init__(self, client: Any, **options: Any) -> None:
+        _Namespace.__init__(self, client)
+        _DeliveryCheck.__init__(self, **options)
 
 
 # ===================================================================================================
@@ -266,6 +280,50 @@ class ApiKeys(_Namespace):
         return self._client._list("listApiKeySigningKeys", params, context, max_items)
 
 
+class Webhooks(_WebhooksNamespace):
+    """The Webhooks docs group (documented, not on production yet), and ``verify`` for deliveries.
+
+    A webhook created through the API is ``pending_approval`` until an account owner approves it in the
+    Vaultody mobile app: call ``get_webhook_details`` until ``status`` is ``active``. ``NotFoundError``
+    ``resource_not_found`` for a webhook you created means it was rejected or deleted.
+    """
+
+    _client: Vaultody
+
+    @_binds("createWebhook")
+    def create_webhook(self, *, context: Optional[str] = None, **params: Unpack[m.CreateWebhookParams]) -> Item[m.CreatedWebhook]:
+        """Create Webhook (``POST /webhooks``). A write. The webhook is ``pending_approval`` until an account
+        owner approves it in the Vaultody mobile app; call ``get_webhook_details`` until it is ``active``.
+
+        ``item["signingSecret"]`` is shown only in this answer: store it at once. Vaultody signs every
+        delivery with it (X-Signature; check deliveries with ``webhooks.verify``). A create sent again with
+        the same x-api-nonce, which the SDK does itself when it retries a write whose answer was lost, gets the
+        first answer back (``meta.replayed`` true) without ``signingSecret``, with ``signingSecretLast4``
+        only; a lost secret can't be shown again: delete the webhook and create a new one."""
+        return self._client._item("createWebhook", params, context)
+
+    @_binds("listWebhooks")
+    def list_webhooks(self, *, context: Optional[str] = None, max_items: Optional[int] = None, **params: Unpack[m.ListWebhooksParams]) -> Pages[m.Webhook]:
+        """List Webhooks (``GET /webhooks``): the webhooks of the API key's Vaults, created in the Dashboard or
+        through the API, cursor ``webhookId``, at most 100 a page. None carries its Signing Secret."""
+        return self._client._list("listWebhooks", params, context, max_items)
+
+    @_binds("getWebhookDetails")
+    def get_webhook_details(self, *, context: Optional[str] = None, **params: Unpack[m.GetWebhookDetailsParams]) -> Item[m.Webhook]:
+        """Get Webhook Details (``GET /webhooks/{webhookId}``). ``NotFoundError`` ``resource_not_found`` for a
+        webhook you created: it was rejected or deleted."""
+        return self._client._item("getWebhookDetails", params, context)
+
+    @_binds("deleteWebhook")
+    def delete_webhook(self, *, context: Optional[str] = None, **params: Unpack[m.DeleteWebhookParams]) -> Item[m.Webhook]:
+        """Delete Webhook (``DELETE /webhooks/{webhookId}``). A write, sent without a body (``context`` goes in
+        the query). The webhook is ``deletion_pending`` until an account owner approves in the Vaultody mobile
+        app, and keeps receiving events meanwhile. A webhook still waiting for approval of its creation can't
+        be deleted (``ConflictError`` ``webhook_not_deletable``); a repeated delete answers with the webhook as
+        it is."""
+        return self._client._item("deleteWebhook", params, context)
+
+
 # ===================================================================================================
 # AsyncVaultody: the same methods; the single-item ones are coroutines, the lists are async iterators
 # ===================================================================================================
@@ -461,6 +519,32 @@ class AsyncApiKeys(_Namespace):
         return self._client._list("listApiKeySigningKeys", params, context, max_items)
 
 
+class AsyncWebhooks(_WebhooksNamespace):
+    """The Webhooks docs group (documented, not on production yet), and ``verify`` for deliveries."""
+
+    _client: AsyncVaultody
+
+    @_binds("createWebhook")
+    async def create_webhook(self, *, context: Optional[str] = None, **params: Unpack[m.CreateWebhookParams]) -> Item[m.CreatedWebhook]:
+        """See Webhooks.create_webhook: store ``item["signingSecret"]`` at once, it is shown only in this answer."""
+        return await self._client._item("createWebhook", params, context)
+
+    @_binds("listWebhooks")
+    def list_webhooks(self, *, context: Optional[str] = None, max_items: Optional[int] = None, **params: Unpack[m.ListWebhooksParams]) -> AsyncPages[m.Webhook]:
+        """See Webhooks.list_webhooks."""
+        return self._client._list("listWebhooks", params, context, max_items)
+
+    @_binds("getWebhookDetails")
+    async def get_webhook_details(self, *, context: Optional[str] = None, **params: Unpack[m.GetWebhookDetailsParams]) -> Item[m.Webhook]:
+        """See Webhooks.get_webhook_details."""
+        return await self._client._item("getWebhookDetails", params, context)
+
+    @_binds("deleteWebhook")
+    async def delete_webhook(self, *, context: Optional[str] = None, **params: Unpack[m.DeleteWebhookParams]) -> Item[m.Webhook]:
+        """See Webhooks.delete_webhook."""
+        return await self._client._item("deleteWebhook", params, context)
+
+
 __all__ = [
     "ApiKeys",
     "AssetsAddresses",
@@ -469,7 +553,9 @@ __all__ = [
     "AsyncTransactions",
     "AsyncVaultAccounts",
     "AsyncVaults",
+    "AsyncWebhooks",
     "Transactions",
     "VaultAccounts",
     "Vaults",
+    "Webhooks",
 ]

@@ -1,8 +1,8 @@
 """Every API method, on both clients, against the mock gateway.
 
 Each operation is called with the docs' own example (contract/openapi.json: every path and query
-parameter's example, the documented request body) and answered with the docs' own answer, signed by the
-mock gateway. Checked: the HTTP method, the path, where each parameter went (path, query or body), the
+parameter's example, the documented request body; for the pending webhook operations, the examples of their
+docs files' fields) and answered with the docs' own answer, signed by the mock gateway. Checked: the HTTP method, the path, where each parameter went (path, query or body), the
 request envelope, the result (an Item, or the items of every page), a documented error answer as its typed
 error, paging, the retry class (a read is retried re-signed, a write is never signed twice), and that bad
 arguments are refused before anything is sent. tests/test_method_addresses.py covers the address and
@@ -10,6 +10,7 @@ vault key checks of the operations that return them.
 """
 
 import copy
+import hashlib
 import json
 import re
 import typing
@@ -20,18 +21,22 @@ import pytest
 from vaultody_sdk import (
     ApiError,
     AsyncPages,
+    ConflictError,
     Item,
+    NotFoundError,
     Page,
     Pages,
     PaginationError,
     ParameterError,
+    PemSigner,
     RequestOutcomeUnknownError,
     error_class_for,
 )
 from vaultody_sdk._operations import OPERATION_BY_ID, OPERATIONS
 
 from conftest import make_client, run
-from contract_examples import documented_error, example_call, success
+from contract_examples import WEBHOOK_OPERATIONS, documented_error, example_call, success, webhook_example_call
+from mock_gateway import CLIENT_KEYS, MockGateway
 
 ALL = sorted(OPERATION_BY_ID)
 CONTEXT = "order-1842"
@@ -54,13 +59,37 @@ def signing_keys_answer(items, total=None):
     }
 
 
+# The pending webhook docs give no error example: one code each that their descriptions name (the list's names
+# none: the gateway's own refusal of an operation the API key may not call).
+WEBHOOK_ERRORS = {
+    "createWebhook": (409, "already_exists"),
+    "listWebhooks": (403, "endpoint_not_allowed_for_api_key"),
+    "getWebhookDetails": (404, "resource_not_found"),
+    "deleteWebhook": (409, "webhook_not_deletable"),
+}
+# GET and DELETE send no body: their context goes in the query.
+NO_BODY = ("GET", "DELETE")
+
+
 def documented_call(operation_id):
     """``(params, path, query, body, (status, answer))`` of the operation's documented call."""
     if operation_id == PENDING:
         # contract/pending/ has no examples: the docs' fields, and no parameter at all.
         return {}, "/api-keys/current/signing-keys", {}, None, (200, signing_keys_answer([SIGNING_KEY]))
+    if operation_id in WEBHOOK_OPERATIONS:
+        return webhook_example_call(operation_id, CONTEXT)
     params, path, query, body = example_call(operation_id)
     return params, path, query, body, success(operation_id)
+
+
+def error_answer(operation_id):
+    """``(status, answer)``: a documented error of the operation."""
+    if operation_id == PENDING:
+        return 403, {"requestId": "6630f1c2a9e4b5d7c8e9f0e2", "error": {"code": "endpoint_not_allowed_for_api_key", "message": "TEST"}}
+    if operation_id in WEBHOOK_ERRORS:
+        status, code = WEBHOOK_ERRORS[operation_id]
+        return status, {"requestId": "6a29c0f1e4b0a2000731c9f2", "error": {"code": code, "message": "TEST"}}
+    return documented_error(operation_id)
 
 
 class Route:
@@ -128,9 +157,7 @@ def test_operation(kind, gateway, operation_id):
     operation = OPERATION_BY_ID[operation_id]
     params, path, query, body, (status, answer) = documented_call(operation_id)
     context = None if operation_id == PENDING else CONTEXT
-    error_status, error_answer = documented_error(operation_id) if operation_id != PENDING else (403, {
-        "requestId": "6630f1c2a9e4b5d7c8e9f0e2", "error": {"code": "endpoint_not_allowed_for_api_key", "message": "TEST"},
-    })
+    error_status, error_body = error_answer(operation_id)
     route = Route(gateway, operation)
     paged = operation.paging is not None
     cursor = operation.cursor_field
@@ -150,9 +177,9 @@ def test_operation(kind, gateway, operation_id):
         else:
             # getAddressBalance (cursor not documented) and listApiKeySigningKeys: one page.
             route.answers = [(status, first)]
-        route.answers.append((error_status, error_answer))
+        route.answers.append((error_status, error_body))
     else:
-        route.answers = [(status, answer), (error_status, error_answer)]
+        route.answers = [(status, answer), (error_status, error_body)]
 
     async def scenario(api):
         options = {} if context is None else {"context": context}
@@ -176,11 +203,12 @@ def test_operation(kind, gateway, operation_id):
     sent_path, sent_query = route.target(0)
     assert sent_path == path
     expected_query = dict(query)
-    if operation.method == "GET" and context is not None:
+    if operation.method in NO_BODY and context is not None:
         expected_query["context"] = context
     assert sent_query == expected_query
-    if operation.method == "GET":
+    if operation.method in NO_BODY:
         assert request.content == b"" and sent is None
+        assert "content-type" not in request.headers
     else:
         assert sent == body, "the documented request body, context included"
         assert json.loads(request.content) == body
@@ -209,9 +237,9 @@ def test_operation(kind, gateway, operation_id):
         assert result.meta.signature == "verified"
 
     # A documented error answer: its typed error.
-    error_code = error_answer["error"]["code"]
+    error_code = error_body["error"]["code"]
     assert type(error) is error_class_for(error_status, error_code)
-    assert (error.status, error.code, error.request_id) == (error_status, error_code, error_answer["requestId"])
+    assert (error.status, error.code, error.request_id) == (error_status, error_code, error_body["requestId"])
 
 
 # -- retry classes ----------------------------------------------------------------------------------------
@@ -491,3 +519,125 @@ def test_path_values_are_percent_encoded(kind, gateway):
     route.answers = [success("getTransactionDetails")]
     run(kind, make_client(kind, gateway), lambda api: call(api, operation, {"vaultId": "a/b c", "blockchain": "ethereum", "transactionId": "0x?#"}))
     assert route.target(0)[0] == "/vaults/a%2Fb%20c/ethereum/transactions/0x%3F%23"
+
+
+# -- webhooks, against the mock gateway's own webhook routes ----------------------------------------------
+
+WEBHOOK = {
+    "url": "https://hooks.example.com/vaultody",
+    "events": ["INCOMING_CONFIRMED_COIN_TX", "INCOMING_CONFIRMED_TOKEN_TX"],
+    "vaultIds": ["66d866bd469e1d00079d91d5"],
+    "description": "Deposits",
+}
+
+
+def stored_webhook(number, status="active"):
+    """A webhook in the gateway's state, as a test sets one up (an id of its own, apart from the created ones)."""
+    secret = hashlib.sha256("TEST-ONLY stored webhook {}".format(number).encode("utf-8")).hexdigest()
+    return {
+        "webhookId": "6a29c0f1e4b0a2000732{:04x}".format(number), "url": "https://hooks.example.com/{}".format(number),
+        "events": ["INCOMING_CONFIRMED_COIN_TX"], "vaultIds": ["66d866bd469e1d00079d91d5"], "status": status,
+        "receivesEvents": status != "pending_approval", "createdThrough": "dashboard", "createdTimestamp": 1796200000 + number,
+        "signingSecretLast4": secret[-4:], "signingSecret": secret,
+    }
+
+
+async def webhooks_call(api, name, **arguments):
+    result = getattr(api.client.webhooks, name)(**arguments)
+    if name == "list_webhooks":
+        return await drain(api, result)
+    return (await result) if api.is_async else result
+
+
+def test_a_created_webhook_holds_its_secret_once_and_waits_for_approval(kind, gateway):
+    async def scenario(api):
+        created = await webhooks_call(api, "create_webhook", context=CONTEXT, **WEBHOOK)
+        waiting = await webhooks_call(api, "get_webhook_details", webhookId=created.item["webhookId"])
+        gateway.webhooks[0].update(status="active", receivesEvents=True)  # an owner approves it in the mobile app
+        approved = await webhooks_call(api, "get_webhook_details", webhookId=created.item["webhookId"])
+        listed, failure = await webhooks_call(api, "list_webhooks")
+        assert failure is None
+        return created, waiting, approved, listed
+
+    created, waiting, approved, listed = run(kind, make_client(kind, gateway), scenario)
+    item = created.item
+    assert (created.meta.status, created.meta.context, created.meta.replayed) == (201, CONTEXT, False)
+    assert {name: item[name] for name in WEBHOOK} == WEBHOOK
+    assert (item["status"], item["receivesEvents"], item["createdThrough"]) == ("pending_approval", False, "api")
+    assert re.fullmatch(r"[0-9a-f]{64}", item["signingSecret"]) and item["signingSecretLast4"] == item["signingSecret"][-4:]
+    assert waiting.item == {name: value for name, value in item.items() if name != "signingSecret"}, "shown only once"
+    assert (approved.item["status"], approved.item["receivesEvents"]) == ("active", True)
+    assert listed == [approved.item]
+    post = next(request for request in gateway.received if request.method == "POST")
+    assert json.loads(post.content) == {"context": CONTEXT, "data": {"item": WEBHOOK}}
+
+
+def test_a_create_whose_answer_was_lost_is_resent_and_replayed_without_the_secret(kind, clock):
+    # With a confirmed key pair, a write whose answer was lost is resent at once with the same nonce: the gateway
+    # answers it with the first answer as it kept it, which has no signingSecret.
+    gateway = MockGateway(clock, registered_keys=["ed25519"])
+    gateway.intervene(None, "read_timeout")  # the key-pair check passes; the create runs, its answer is lost
+    client = make_client(kind, gateway, signer=PemSigner(CLIENT_KEYS["ed25519"]["privateKeyPkcs8Pem"]))
+    result = run(kind, client, lambda api: webhooks_call(api, "create_webhook", **WEBHOOK))
+    assert result.meta.replayed is True
+    assert "signingSecret" not in result.item
+    assert result.item["signingSecretLast4"] == gateway.webhooks[0]["signingSecret"][-4:]
+    assert result.item["status"] == "pending_approval"
+    first, second = [request for request in gateway.received if request.method == "POST"]
+    assert first.headers["x-api-nonce"] == second.headers["x-api-nonce"] and first.content == second.content
+    assert len(gateway.webhooks) == 1, "created once"
+
+
+def test_a_create_whose_answer_was_lost_without_a_confirmed_key_pair_is_outcome_unknown(kind, gateway):
+    gateway.intervene(None, "read_timeout")  # the signed read before the first write; then the create's answer is lost
+
+    async def scenario(api):
+        with pytest.raises(RequestOutcomeUnknownError):
+            await webhooks_call(api, "create_webhook", **WEBHOOK)
+
+    run(kind, make_client(kind, gateway), scenario)
+    assert len([request for request in gateway.received if request.method == "POST"]) == 1, "never sent again"
+    assert len(gateway.webhooks) == 1
+
+
+def test_delete_webhook(kind, gateway):
+    waiting, active = stored_webhook(1, "pending_approval"), stored_webhook(2)
+    gateway.webhooks = [waiting, active]
+
+    async def scenario(api):
+        with pytest.raises(ConflictError) as not_deletable:
+            await webhooks_call(api, "delete_webhook", webhookId=waiting["webhookId"])
+        deleted = await webhooks_call(api, "delete_webhook", webhookId=active["webhookId"], context=CONTEXT)
+        again = await webhooks_call(api, "delete_webhook", webhookId=active["webhookId"])
+        with pytest.raises(NotFoundError) as unknown:
+            await webhooks_call(api, "delete_webhook", webhookId="6a29c0f1e4b0a2000733ffff")
+        return not_deletable.value, deleted, again, unknown.value
+
+    not_deletable, deleted, again, unknown = run(kind, make_client(kind, gateway), scenario)
+    assert (not_deletable.status, not_deletable.code) == (409, "webhook_not_deletable")
+    assert (deleted.item["status"], deleted.item["receivesEvents"]) == ("deletion_pending", True), "it keeps receiving events"
+    assert "signingSecret" not in deleted.item and deleted.meta.context == CONTEXT
+    assert (again.meta.status, again.item) == (200, deleted.item), "a repeated delete answers with the webhook as it is"
+    assert (unknown.status, unknown.code) == (404, "resource_not_found")
+    deletes = [request for request in gateway.received if request.method == "DELETE"]
+    assert len(deletes) == 4
+    sent = deletes[1]
+    assert sent.url.raw_path.decode("ascii") == "/webhooks/{}?context={}".format(active["webhookId"], CONTEXT)
+    assert sent.content == b"" and "content-type" not in sent.headers, "no body"
+
+
+def test_list_webhooks_pages_through_by_webhook_id(kind, gateway):
+    gateway.webhooks = [stored_webhook(number) for number in range(1, 6)]
+    items, failure = run(kind, make_client(kind, gateway), lambda api: webhooks_call(api, "list_webhooks", limit=2))
+    assert failure is None
+    assert [item["webhookId"] for item in items] == [webhook["webhookId"] for webhook in gateway.webhooks]
+    assert all("signingSecret" not in item for item in items)
+    queries = [dict(parse_qsl(request.url.query.decode("ascii"))) for request in gateway.received]
+    assert queries == [
+        {"limit": "2"},
+        {"limit": "2", "startingAfter": gateway.webhooks[1]["webhookId"]},
+        {"limit": "2", "startingAfter": gateway.webhooks[3]["webhookId"]},
+    ]
+    nothing_sent = MockGateway(gateway.clock)
+    expect_parameter_error(kind, make_client(kind, nothing_sent), OPERATION_BY_ID["listWebhooks"], {"limit": 101}, "invalid_param")
+    assert nothing_sent.received == []

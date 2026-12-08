@@ -23,7 +23,7 @@ from vaultody_sdk import (
 from vaultody_sdk._core import MAX_REQUEST_BODY_BYTES, RateLimiter, _Credentials
 
 from conftest import make_client, run
-from mock_gateway import API_KEY, API_SECRET, CLIENT_KEYS, PASSPHRASE, MockGateway, envelope_error
+from mock_gateway import API_KEY, API_SECRET, CLIENT_KEYS, PASSPHRASE, MockGateway, envelope_error, envelope_item
 
 SECRETS = (API_KEY, API_SECRET, PASSPHRASE)
 
@@ -193,15 +193,23 @@ def _send(kind, clock, call):
 def test_context_goes_in_the_query_of_a_get_and_the_body_of_a_post(kind, clock):
     _, gateway = _send(kind, clock, lambda api: api.request("GET", "/ping", context="order-7"))
     assert gateway.received[0].url.raw_path == b"/ping?context=order-7"
+    # A DELETE has no body either: its context goes in the query too, and no content type is sent.
+    gateway = MockGateway(clock)
+    gateway.route("DELETE", r"/ping", lambda request, match, body: (200, envelope_item({"deleted": True})))
+    run(kind, make_client(kind, gateway), lambda api: api.request("DELETE", "/ping", context="order-7"))
+    sent = gateway.received[-1]
+    assert (sent.method, sent.url.raw_path, sent.content) == ("DELETE", b"/ping?context=order-7", b"")
+    assert "content-type" not in sent.headers
     _, gateway = _send(kind, clock, lambda api: api.request("POST", "/vaults/{vaultId}/transaction-requests/single-transfer", path_params={"vaultId": "v"}, item={"amount": "0.1"}, context="order-7"))
     assert gateway.received[-1].content == b'{"context":"order-7","data":{"item":{"amount":"0.1"}}}'
 
 
 @pytest.mark.parametrize("arguments,code", [
-    (dict(method="DELETE", path="/ping"), "invalid_method"),
+    (dict(method="PATCH", path="/ping"), "invalid_method"),
     (dict(method="GET", path="ping"), "invalid_path"),
     (dict(method="GET", path="/ping?x=1"), "invalid_path"),
     (dict(method="GET", path="/ping", item={}), "invalid_body"),
+    (dict(method="DELETE", path="/ping", item={}), "invalid_body"),
     (dict(method="POST", path="/ping", item={"x": float("nan")}), "invalid_body"),
     (dict(method="POST", path="/ping", item={"x": object()}), "invalid_body"),
     (dict(method="POST", path="/ping", item={"x": "a" * MAX_REQUEST_BODY_BYTES}), "request_too_large"),

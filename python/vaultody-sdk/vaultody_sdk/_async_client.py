@@ -29,11 +29,10 @@ from ._core import (
 )
 from ._defaults import ADDRESS_PATHS_PUBLIC
 from ._operations import OPERATION_BY_ID, check_context, check_params, operation_call, page_call, paging_options, single_item
-from ._resources import AsyncApiKeys, AsyncAssetsAddresses, AsyncTransactions, AsyncVaultAccounts, AsyncVaults
+from ._resources import AsyncApiKeys, AsyncAssetsAddresses, AsyncTransactions, AsyncVaultAccounts, AsyncVaults, AsyncWebhooks
 from .pagination import AsyncPages
 from .signers import AsyncSigner, Signer
 from .stores import VaultKeyStore
-from .webhooks import Webhooks
 
 
 class AsyncVaultody:
@@ -53,6 +52,8 @@ class AsyncVaultody:
     assets_addresses: AsyncAssetsAddresses
     transactions: AsyncTransactions
     api_keys: AsyncApiKeys
+    # verify (webhooks.Webhooks, which this subclasses) and the webhook operations.
+    webhooks: AsyncWebhooks
 
     def __init__(
         self,
@@ -98,7 +99,7 @@ class AsyncVaultody:
         self._http = httpx.AsyncClient(**http_options(timeout, verify, proxy, transport, httpx.AsyncBaseTransport))
         # Held only around the token arithmetic, never across an await.
         self._limiter_lock = threading.Lock()
-        self.webhooks = Webhooks()
+        self.webhooks = AsyncWebhooks(self)
         self.vaults = AsyncVaults(self)
         self.vault_accounts = AsyncVaultAccounts(self)
         self.assets_addresses = AsyncAssetsAddresses(self)

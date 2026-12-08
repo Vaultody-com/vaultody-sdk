@@ -7,10 +7,15 @@ signs responses with the TEST-ONLY roots and pod keys of test-vectors/v1.json, a
 middle: strip or alter signature headers, swap an address, change an xpub, inject a 429 or a 5xx, drop a
 response after the request was carried out.
 
+It also answers the four webhook operations from its state, as conformance/mock-gateway/index.js does: a
+created webhook waits for approval until a test sets its status, and the first answer to a create is kept for
+replay without its signingSecret, as the gateway keeps it.
+
 TEST-ONLY KEYS AND SECRETS throughout; they are public in test-vectors/.
 """
 
 import base64
+import copy
 import hashlib
 import hmac
 import itertools
@@ -43,6 +48,10 @@ PINNED_ROOTS = [base64.b64decode(ROOTS[name]["publicKeySpkiDerBase64"]) for name
 CLIENT_KEYS = KEYPAIR_VECTORS["keys"]
 
 T0 = 1794201000
+
+# API requests on webhooks that may wait for an owner's approval at once, per client (creates and deletes).
+WEBHOOK_PENDING_LIMIT = 3
+WEBHOOK_LIST_MAX_LIMIT = 100
 
 
 def private_key(pem):
@@ -143,6 +152,23 @@ class Respond(Exception):
         self.headers = headers or {}
 
 
+def webhook_item(webhook):
+    """A webhook as the API returns it: never the secret (only createWebhook's own answer carries it)."""
+    return {name: value for name, value in webhook.items() if name not in ("signingSecret", "apiDeletePending")}
+
+
+def stored_answer(request, status, payload):
+    """The copy of an answer kept for replay: the gateway never keeps a new webhook's signing secret, so a
+    create sent again with the same nonce gets the webhook with signingSecretLast4 only."""
+    if request.method != "POST" or request.url.path != "/webhooks" or status != 201 or not isinstance(payload, dict):
+        return payload
+    stored = copy.deepcopy(payload)
+    item = (stored.get("data") or {}).get("item")
+    if isinstance(item, dict):
+        item.pop("signingSecret", None)
+    return stored
+
+
 def vault_item(vault_id, vault_type="main", keys=None):
     item = {"id": vault_id, "name": "Vault " + vault_id[-2:], "type": vault_type, "backuped": True, "createdTimestamp": 1725458109}
     if keys is not None:
@@ -172,6 +198,10 @@ class MockGateway:
         self.vaults = {"main": [], "test": []}
         self.addresses = {}
         self.transfers = []
+        # The client's webhooks, oldest first: the items the API returns, plus signingSecret. A test approves one
+        # by setting its status to "active" (receivesEvents True).
+        self.webhooks = []
+        self._webhook_numbers = itertools.count(1)
         self._default_routes()
 
     # -- configuration ----------------------------------------------------------------------------
@@ -246,7 +276,7 @@ class MockGateway:
             status, payload = self._route(request, body)
             if isinstance(step, tuple) and step[0] == "after":
                 status, payload = step[1], envelope_error("unexpected_server_error")
-            record["answer"] = (status, payload)
+            record["answer"] = (status, stored_answer(request, status, payload))
             return status, payload, {}, False
         except Respond as answer:
             return answer.status, answer.payload, dict(answer.headers), False
@@ -304,6 +334,10 @@ class MockGateway:
         self.route("GET", r"/api-keys/current/signing-keys", self._signing_keys)
         self.route("POST", r"/vaults/([^/]+)/transaction-requests/single-transfer", self._transfer)
         self.route("GET", r"/ping", lambda request, match, body: (200, envelope_item({"pong": True})))
+        self.route("POST", r"/webhooks", self._create_webhook)
+        self.route("GET", r"/webhooks", self._list_webhooks)
+        self.route("GET", r"/webhooks/([^/]+)", self._get_webhook)
+        self.route("DELETE", r"/webhooks/([^/]+)", self._delete_webhook)
 
     def _list_vaults(self, request, match, body):
         query = dict(request.query_pairs)
@@ -344,6 +378,81 @@ class MockGateway:
     def _transfer(self, request, match, body):
         self.transfers.append(body)
         return 201, envelope_item({"transactionRequestId": "6630f1c2a9e4b5d7c8e9{:04d}".format(len(self.transfers)), "transactionRequestStatus": "created"})
+
+    # -- webhooks, as the API answers them (the pending docs files under contract/pending/webhooks/) --------
+
+    def _pending_webhook_requests(self):
+        created = sum(1 for webhook in self.webhooks if webhook["createdThrough"] == "api" and webhook["status"] == "pending_approval")
+        return created + sum(1 for webhook in self.webhooks if webhook.get("apiDeletePending"))
+
+    @staticmethod
+    def _webhook_answer(status, item, context):
+        answer = envelope_item(item)
+        if context is not None:
+            answer["context"] = context
+        return status, answer
+
+    def _create_webhook(self, request, match, body):
+        item = ((body or {}).get("data") or {}).get("item") if isinstance(body, dict) else None
+        if not isinstance(item, dict) or not isinstance(item.get("url"), str) or not isinstance(item.get("events"), list) or not isinstance(item.get("vaultIds"), list):
+            return 409, envelope_error("missing_required_attributes")
+        if not item["url"].startswith("https://"):
+            return 409, envelope_error("invalid_use_of_http")
+        if any(webhook["url"] == item["url"] for webhook in self.webhooks):
+            return 409, envelope_error("already_exists")
+        if self._pending_webhook_requests() >= WEBHOOK_PENDING_LIMIT:
+            return 403, envelope_error("webhook_pending_requests_limit_reached")
+        webhook_id = "6a29c0f1e4b0a2000731{:04x}".format(next(self._webhook_numbers))
+        signing_secret = hashlib.sha256("TEST-ONLY webhook secret {}".format(webhook_id).encode("utf-8")).hexdigest()
+        webhook = {"webhookId": webhook_id, "url": item["url"], "events": item["events"], "vaultIds": item["vaultIds"]}
+        if "description" in item:
+            webhook["description"] = item["description"]
+        webhook.update(
+            status="pending_approval", receivesEvents=False, createdThrough="api", createdTimestamp=int(self.clock()),
+            signingSecretLast4=signing_secret[-4:], signingSecret=signing_secret,
+        )
+        self.webhooks.append(webhook)
+        return self._webhook_answer(201, dict(webhook_item(webhook), signingSecret=signing_secret), body.get("context"))
+
+    def _list_webhooks(self, request, match, body):
+        query = dict(request.query_pairs)
+        limit = int(query.get("limit", 50))
+        if limit > WEBHOOK_LIST_MAX_LIMIT:
+            return 400, envelope_error("limit_greater_than_allowed")
+        after = query.get("startingAfter")
+        start = next((index + 1 for index, webhook in enumerate(self.webhooks) if webhook["webhookId"] == after), 0) if after else 0
+        items = [webhook_item(webhook) for webhook in self.webhooks[start:start + limit]]
+        has_more = start + limit < len(self.webhooks)
+        data = {"limit": limit, "hasMore": has_more, "items": items}
+        if has_more:
+            data["startingAfter"] = items[-1]["webhookId"]
+        answer = {"apiVersion": "2026-03-20", "requestId": "6630f1c2a9e4b5d7c8e9f004", "data": data}
+        if "context" in query:
+            answer["context"] = query["context"]
+        return 200, answer
+
+    def _find_webhook(self, match):
+        webhook_id = unquote(match.group(1))
+        return next((webhook for webhook in self.webhooks if webhook["webhookId"] == webhook_id), None)
+
+    def _get_webhook(self, request, match, body):
+        webhook = self._find_webhook(match)
+        if webhook is None:
+            return 404, envelope_error("resource_not_found")
+        return self._webhook_answer(200, webhook_item(webhook), dict(request.query_pairs).get("context"))
+
+    def _delete_webhook(self, request, match, body):
+        webhook = self._find_webhook(match)
+        if webhook is None:
+            return 404, envelope_error("resource_not_found")
+        if webhook["status"] == "pending_approval":
+            return 409, envelope_error("webhook_not_deletable")
+        if webhook["status"] == "active":
+            if self._pending_webhook_requests() >= WEBHOOK_PENDING_LIMIT:
+                return 403, envelope_error("webhook_pending_requests_limit_reached")
+            # Asked through the API: it keeps receiving events until an owner approves the deletion.
+            webhook.update(status="deletion_pending", receivesEvents=True, apiDeletePending=True)
+        return self._webhook_answer(200, webhook_item(webhook), dict(request.query_pairs).get("context"))
 
 
 # ---------------------------------------------------------------------------------------------------

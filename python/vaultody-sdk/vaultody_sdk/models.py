@@ -1,8 +1,8 @@
 """The request and response models of every API method: ``TypedDict``s with the API's own field names.
 
 Written by hand from the published OpenAPI document (contract/openapi.json, and contract/pending/ for
-listApiKeySigningKeys); tests/test_models.py compares every model, field by field and type by type, with
-that document, so a model can't drift from it unnoticed.
+listApiKeySigningKeys and the four webhook operations); tests/test_models.py compares every model, field by
+field and type by type, with that document, so a model can't drift from it unnoticed.
 
 - ``<Operation>Params``: the flat keyword arguments of a method, path, query and body fields together.
   The keys a method requires are required here; the others may be left out (or passed as None).
@@ -1035,3 +1035,65 @@ class ApiKeySigningKey(TypedDict, total=False):
 
 
 ListApiKeySigningKeysItem = ApiKeySigningKey
+
+
+# ---------------------------------------------------------------------------------------------------
+# webhooks (contract/pending/: documented, not on production yet)
+# ---------------------------------------------------------------------------------------------------
+
+
+class _CreateWebhookRequired(TypedDict):
+    url: str
+    events: List[str]
+    vaultIds: List[str]
+
+
+class CreateWebhookParams(_CreateWebhookRequired, total=False):
+    description: str
+
+
+class ListWebhooksParams(TypedDict, total=False):
+    limit: int
+    startingAfter: str
+
+
+class GetWebhookDetailsParams(TypedDict):
+    webhookId: str
+
+
+class DeleteWebhookParams(TypedDict):
+    webhookId: str
+
+
+class Webhook(TypedDict, total=False):
+    """A webhook, as List Webhooks, Get Webhook Details and Delete Webhook return it: never its Signing Secret."""
+
+    webhookId: str
+    url: str
+    events: List[str]
+    vaultIds: List[str]
+    description: str
+    status: str  # pending_approval | active | deletion_pending
+    receivesEvents: bool
+    createdThrough: str  # api | dashboard
+    createdTimestamp: int
+    signingSecretLast4: str
+
+
+class CreatedWebhook(Webhook, total=False):
+    """The webhook Create Webhook made, with its Signing Secret.
+
+    ``signingSecret`` (64 hexadecimal characters, used as the text it is) is shown only in this answer: store
+    it at once. Vaultody signs every delivery with it (X-Signature; check deliveries with webhooks.verify). A
+    create sent again with the same x-api-nonce, which the SDK does itself when it retries a write whose answer
+    was lost, gets the first answer back (``meta.replayed`` true) without ``signingSecret``, with
+    ``signingSecretLast4`` only; a lost secret can't be shown again: delete the webhook and create a new one.
+    """
+
+    signingSecret: str
+
+
+CreateWebhookResult = CreatedWebhook
+ListWebhooksItem = Webhook
+GetWebhookDetailsResult = Webhook
+DeleteWebhookResult = Webhook

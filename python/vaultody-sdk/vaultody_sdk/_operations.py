@@ -10,7 +10,8 @@ scripts/coverage.mjs compares this table with it.
 ``OPERATIONS[i].params`` is ``({"name", "in", "required"}, ...)``, with ``in`` one of ``path``, ``query`` or
 ``body``.
 
-Paging and retry classes come from contract/overlay.json. Two gaps in the docs are taken the safe way:
+Paging and retry classes come from contract/overlay.json. deleteWebhook is the one DELETE: it sends no body,
+so, as on a GET, its ``context`` goes in the query; it is a write. Two gaps in the docs are taken the safe way:
 getAddressBalance pages by cursor, but its cursor field is not documented, so it is not paged past its
 first page (PaginationError ``cursor_unknown``); listApiKeySigningKeys takes no parameter in the docs, so
 none is sent, and an answer that says it holds more than one page raises PaginationError ``not_paged``.
@@ -32,6 +33,8 @@ GROUP_NAMESPACES = MappingProxyType({
     "assets-addresses": "assets_addresses",
     "transactions": "transactions",
     "api-keys": "api_keys",
+    # Beside webhooks.verify, which checks deliveries and is no operation.
+    "webhooks": "webhooks",
 })
 
 
@@ -166,6 +169,16 @@ OPERATIONS = (
     # The docs name no parameter: the list covers the calling API key and holds at most two keys.
     _op("listApiKeySigningKeys", "api-keys", "GET", "/api-keys/current/signing-keys", models.ListApiKeySigningKeysParams,
         retry="read", paging="offset", max_limit=2),
+    # -- webhooks (contract/pending/) ---------------------------------------------------------------
+    # The request fields are the ones the header comment of each docs file names; the list's page is at most 100.
+    _op("createWebhook", "webhooks", "POST", "/webhooks", models.CreateWebhookParams,
+        body=("description", "events", "url", "vaultIds"), retry="write"),
+    _op("listWebhooks", "webhooks", "GET", "/webhooks", models.ListWebhooksParams,
+        query=("limit", "startingAfter"), retry="read", paging="cursor", cursor_field="webhookId", max_limit=100),
+    _op("getWebhookDetails", "webhooks", "GET", "/webhooks/{webhookId}", models.GetWebhookDetailsParams,
+        retry="read"),
+    _op("deleteWebhook", "webhooks", "DELETE", "/webhooks/{webhookId}", models.DeleteWebhookParams,
+        retry="write"),
 )
 
 OPERATION_BY_ID: Mapping = MappingProxyType({operation.operation_id: operation for operation in OPERATIONS})
@@ -292,10 +305,11 @@ def check_max_items(max_items):
 
 
 def operation_call(operation, checked, context):
-    """The core's Call for checked arguments: each one placed in the path, the query or the body item."""
+    """The core's Call for checked arguments: each one placed in the path, the query or the body item. A GET
+    and a DELETE send no body."""
     method = operation.method
     body = None
-    if method != "GET":
+    if method not in ("GET", "DELETE"):
         body = {name: checked[name] for name in operation.names("body") if name in checked}
     return Call(
         method=method,

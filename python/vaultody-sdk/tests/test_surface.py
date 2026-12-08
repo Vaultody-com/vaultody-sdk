@@ -63,9 +63,15 @@ def test_both_clients_have_every_operation_of_the_table():
         asyncio.run(async_client.aclose())
     assert surface["language"] == "python"
     table = sorted(entry["operationId"] for entry in surface["operations"])
-    assert len(table) == 32
+    assert len(table) == 36
     for target in ("python-sync", "python-async"):
         assert sorted(method["operationId"] for method in surface["clients"][target]) == table
+        # The webhook operations beside verify, which is no operation and is not listed.
+        assert sorted(method["method"] for method in surface["clients"][target] if method["namespace"] == "webhooks") == [
+            "create_webhook", "delete_webhook", "get_webhook_details", "list_webhooks",
+        ]
+    entry = next(entry for entry in surface["operations"] if entry["operationId"] == "deleteWebhook")
+    assert entry == {"operationId": "deleteWebhook", "method": "DELETE", "path": "/webhooks/{webhookId}", "params": [{"name": "webhookId", "in": "path", "required": True}]}
     entry = next(entry for entry in surface["operations"] if entry["operationId"] == "createSingleTransfer")
     assert entry["method"] == "POST" and entry["path"] == "/vaults/{vaultId}/transaction-requests/single-transfer"
     assert {"name": "vaultId", "in": "path", "required": True} in entry["params"]

@@ -6,8 +6,9 @@ the strict latch, vault xpub pinning and address checks, retries that never run 
 limiter, typed errors and paging. ``webhooks.verify`` checks a webhook delivery.
 
 Every documented operation is a method, grouped as the docs group them (``client.vaults``,
-``client.vault_accounts``, ``client.assets_addresses``, ``client.transactions``, ``client.api_keys``), with
-its arguments checked against the documented operation before anything is sent; models.py types them.
+``client.vault_accounts``, ``client.assets_addresses``, ``client.transactions``, ``client.api_keys``,
+``client.webhooks``, which also holds ``verify``), with its arguments checked against the documented
+operation before anything is sent; models.py types them.
 """
 
 from . import models, webhooks
