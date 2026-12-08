@@ -17,8 +17,9 @@ description: |
   it, the webhook is `active` again.
 
   A webhook still waiting for approval of its creation cannot be deleted (`409` `webhook_not_deletable`): an owner
-  rejects it in the mobile app instead. A delete sent while a deletion is pending answers `200` with the webhook as
-  it is and asks nothing new.
+  rejects it in the mobile app instead. At most 3 requests made through the API, creations and deletions together,
+  can wait for approval at a time: one more is refused with `403` `webhook_pending_requests_limit_reached`. A delete
+  sent while a deletion is pending answers `200` with the webhook as it is and asks nothing new, whatever the count.
 
   The API key needs this operation granted and a signing key: an API key without one is refused with `403`
   `api_keypair_required`, also before 1 January 2027.

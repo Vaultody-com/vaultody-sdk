@@ -974,7 +974,7 @@ const PENDING_CODES = Object.freeze([
     { code: 'already_exists', status: 409, operations: ['createWebhook'] },
     { code: 'invalid_use_of_http', status: 409, operations: ['createWebhook'] },
     { code: 'webhooks_limit_reached', status: 403, operations: ['createWebhook'] },
-    { code: 'webhook_pending_requests_limit_reached', status: 403, operations: ['createWebhook'] },
+    { code: 'webhook_pending_requests_limit_reached', status: 403, operations: ['createWebhook', 'deleteWebhook'] },
     { code: 'webhook_not_deletable', status: 409, operations: ['deleteWebhook'] },
 ]);
 

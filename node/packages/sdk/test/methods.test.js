@@ -174,7 +174,7 @@ function pendingWebhookOperations() {
             placement: { webhookId: 'path' },
             bodyItem: null,
             success: answer(200, { item: itemOf(remove, ITEM) }),
-            errors: [keypairRequired, notFound, error(409, 'webhook_not_deletable')],
+            errors: [keypairRequired, notFound, error(403, 'webhook_pending_requests_limit_reached'), error(409, 'webhook_not_deletable')],
         },
     ];
 }

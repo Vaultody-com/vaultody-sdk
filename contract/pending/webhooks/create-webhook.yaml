@@ -22,8 +22,9 @@ description: |
   The API key needs this operation granted and a signing key: an API key without one is refused with `403`
   `api_keypair_required`, also before 1 January 2027. Each Vault in `vaultIds` must be a DEFAULT Vault of the key's
   type (test or main) that the API key may use: a Vault the key may not use is refused with `403`
-  `api_key_not_allowed_for_wallet`, any other with `409` `invalid_data`. At most 3 webhooks created through the API can wait for approval at a time
-  (`webhook_pending_requests_limit_reached`), and webhooks waiting for approval count towards your plan's webhook
+  `api_key_not_allowed_for_wallet`, any other with `409` `invalid_data`. At most 3 requests made through the API,
+  creations and deletions together, can wait for approval at a time (`403`
+  `webhook_pending_requests_limit_reached`), and webhooks waiting for approval count towards your plan's webhook
   limit (`webhooks_limit_reached`).
 
   Retry a create with the same `x-api-nonce`. Sent again with a new nonce, it is refused with `409`

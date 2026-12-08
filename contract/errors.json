@@ -256,7 +256,7 @@
       "status": 403,
       "documented": true,
       "gateway": false,
-      "operations": 1
+      "operations": 2
     },
     {
       "code": "webhooks_limit_reached",
