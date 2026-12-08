@@ -66,6 +66,17 @@ def sync_client() -> None:
         keys = vaultody.api_keys.list_api_key_signing_keys()
         assert_type(keys, Pages[models.ApiKeySigningKey])
 
+        webhook = vaultody.webhooks.create_webhook(
+            url="https://hooks.example.com/vaultody", events=["INCOMING_CONFIRMED_COIN_TX"], vaultIds=["v"], description="Deposits",
+        )
+        assert_type(webhook, Item[models.CreatedWebhook])
+        assert_type(webhook.item.get("signingSecret"), str | None)
+        details = vaultody.webhooks.get_webhook_details(webhookId=webhook.item["webhookId"])
+        assert_type(details, Item[models.Webhook])
+        assert_type(details.item.get("receivesEvents"), bool | None)
+        assert_type(vaultody.webhooks.list_webhooks(limit=100), Pages[models.Webhook])
+        assert_type(vaultody.webhooks.delete_webhook(webhookId="w", context="order-1"), Item[models.Webhook])
+
         # What mypy must refuse: a value outside the documented list, an undocumented argument, a
         # missing required one, an amount that is not a string, and a parameter on the signing-keys list.
         vaultody.vaults.list_vaults(networkType="MAIN")  # type: ignore[arg-type]
@@ -80,6 +91,9 @@ def sync_client() -> None:
             amount=0.001,  # type: ignore[arg-type]
         )
         vaultody.api_keys.list_api_key_signing_keys(limit=2)  # type: ignore[call-arg]
+        # A webhook's events are a list, and a delete takes nothing but the webhook's id.
+        vaultody.webhooks.create_webhook(url="https://h.example", events="INCOMING_MINED_TX", vaultIds=["v"])  # type: ignore[arg-type]
+        vaultody.webhooks.delete_webhook(webhookId="w", url="https://h.example")  # type: ignore[call-arg]
     Vaultody("key", "secret", "passphrase", require_address_paths="yes")  # type: ignore[arg-type]
 
 
@@ -100,6 +114,15 @@ async def async_client() -> None:
             assert_type(request, Item[models.GetTransactionRequestDetailsResult])
         except ParameterError:
             pass
+
+        created = await vaultody.webhooks.create_webhook(url="https://h.example", events=["INCOMING_MINED_TX"], vaultIds=["v"])
+        assert_type(created, Item[models.CreatedWebhook])
+        assert_type(await vaultody.webhooks.get_webhook_details(webhookId="w"), Item[models.Webhook])
+        assert_type(await vaultody.webhooks.delete_webhook(webhookId="w"), Item[models.Webhook])
+        webhooks = vaultody.webhooks.list_webhooks()
+        assert_type(webhooks, AsyncPages[models.Webhook])
+        async for listed in webhooks:
+            assert_type(listed, models.Webhook)
 
         key_check = await vaultody.check_signing_key()
         assert_type(key_check, Dict[str, Any])

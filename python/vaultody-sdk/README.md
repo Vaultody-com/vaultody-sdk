@@ -34,7 +34,8 @@ with Vaultody(api_key, api_secret, passphrase, signer=FileSigner("private.pem"))
 ## API methods
 
 One method per documented operation of API version 2026-03-20 (the published OpenAPI document,
-`contract/openapi.json`, plus `contract/pending/`), on both clients. Methods are grouped as the docs group
+`contract/openapi.json`, plus `contract/pending/`), on both clients: 36 methods, in `vaults` (4),
+`vault_accounts` (7), `assets_addresses` (9), `transactions` (11), `api_keys` (1) and `webhooks` (4). Methods are grouped as the docs group
 them, and named by the docs operationId in snake_case: `createSingleTransfer` is
 `client.transactions.create_single_transfer`. CI (`scripts/coverage.mjs`) fails when a documented operation
 has no method, or a method or its parameters differ from the document.
@@ -125,6 +126,17 @@ has no method, or a method or its parameters differ from the document.
 |---|---|---|---|
 | `list_api_key_signing_keys` | `GET /api-keys/current/signing-keys` | items (at most two keys); takes no parameter. `check_signing_key()` compares them with the signer's key | read |
 
+### webhooks (documented, not on production yet)
+
+Beside `verify` (see [Webhooks](#webhooks)), which checks deliveries and sends nothing.
+
+| Method | Request | Returns | Retry |
+|---|---|---|---|
+| `create_webhook` | `POST /webhooks` | Item (`models.CreatedWebhook`): `pending_approval`, with `signingSecret`, shown only in this answer | write |
+| `list_webhooks` | `GET /webhooks` | items, cursor `webhookId`, at most 100 a page; never a secret | read |
+| `get_webhook_details` | `GET /webhooks/{webhookId}` | Item (`models.Webhook`) | read |
+| `delete_webhook` | `DELETE /webhooks/{webhookId}` | Item: `deletion_pending` until an owner approves; sent without a body | write |
+
 ## What every call does
 
 `Vaultody` (httpx.Client) and `AsyncVaultody` (httpx.AsyncClient) are thin: all logic is in `_core.py`, a core
@@ -133,7 +145,7 @@ that both clients drive. So both behave the same, by construction.
 
 1. **Request.** The path and query are percent-encoded by the SDK (RFC 3986 unreserved kept), so what is
    signed is what goes on the request line. POST and PUT send `{"context"?, "data": {"item"}}` as compact
-   UTF-8 JSON, at most 1 MiB. `x-api-version` is pinned (`API_VERSION`, 2026-03-20) and signed.
+   UTF-8 JSON, at most 1 MiB; GET and DELETE send no body, and their `context` goes in the query. `x-api-version` is pinned (`API_VERSION`, 2026-03-20) and signed.
 2. **Rate limit.** At most `max_requests_per_second` (5) calls in any one-second window, per client.
 3. **Signing.** HMAC v2 with a fresh 16-byte nonce for every call (`x-api-sign-version: 2`). With a
    `signer`, also `x-api-keypair-sign` / `x-api-keypair-id` over the API key and the HMAC v2 fields:
@@ -247,6 +259,32 @@ Webhook Notifications page says:
 
 The SDK stores nothing.
 
+### Creating a webhook through the API
+
+```python
+created = vaultody.webhooks.create_webhook(
+    url="https://hooks.example.com/vaultody", events=["INCOMING_CONFIRMED_COIN_TX"], vaultIds=[vault_id],
+    description="Deposits",
+)
+secret = created.item["signingSecret"]   # store it now: it is shown only in this answer
+
+while vaultody.webhooks.get_webhook_details(webhookId=created.item["webhookId"]).item["status"] != "active":
+    time.sleep(60)                        # waits for an account owner's approval in the Vaultody mobile app
+
+event = vaultody.webhooks.verify(raw_body, request.headers, secret)   # then each delivery, with that secret
+```
+
+The webhook is `pending_approval` and receives no events until an account owner approves it in the Vaultody
+mobile app; `NotFoundError` (`resource_not_found`) for a webhook you created means it was rejected or deleted.
+`signingSecret` (64 hexadecimal characters, used as the text it is) is in the create answer only. A create sent
+again with the same `x-api-nonce`, which the SDK does itself when it retries a write whose answer was lost, gets
+the first answer back (`meta.replayed` true) without `signingSecret`, with `signingSecretLast4` only. A lost
+secret can't be shown again: delete the webhook and create a new one.
+
+`delete_webhook` makes the webhook `deletion_pending` until an owner approves; it keeps receiving events
+meanwhile. A webhook still waiting for approval of its creation can't be deleted (`ConflictError`,
+`webhook_not_deletable`), and a repeated delete answers with the webhook as it is.
+
 ## Modules
 
 | Module | What | Vectors |
@@ -262,7 +300,7 @@ The SDK stores nothing.
 | `transport_errors.py` | may an httpx error's request have been sent | `transport-errors-v1.json` |
 | `webhooks.py` | `verify` → typed event | `webhook-v1.json` |
 | `_operations.py` | the operation table: where each parameter goes, retry class, paging; the argument checks | |
-| `_resources.py` | the API methods of both clients, one namespace per docs group | |
+| `_resources.py` | the API methods of both clients, one namespace per docs group; `webhooks` subclasses `webhooks.Webhooks` for `verify` | |
 | `models.py` | the request and answer `TypedDict`s of every operation | |
 | `_surface.py` | what `scripts/coverage.mjs` reads: the methods of both clients and the operation table | |
 

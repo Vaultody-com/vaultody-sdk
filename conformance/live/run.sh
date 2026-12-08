@@ -7,6 +7,8 @@
 # environment, or --env-file, a mode 0600 file of NAME=value lines). Refuses the production API. Writes the
 # fixture, each client's results, summary.json and report.md to DIR (default: a new private temporary
 # directory). Not part of CI: it needs a test client's credentials, which this repository's CI never holds.
+# VAULTODY_CONFORMANCE_SIGNER_KEY_FILE: the API key's request-signing private key (PEM), a mode 0600 file outside
+# the repository; every client signs with it (README.md, "Webhooks").
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +49,28 @@ case "${VAULTODY_BASE_URL%/}" in
 esac
 export VAULTODY_BASE_URL VAULTODY_API_KEY VAULTODY_API_SECRET VAULTODY_PASSPHRASE
 
+# The request-signing key: read from a file outside the repository, readable by its owner only, and passed to every
+# runner by name as VAULTODY_CONFORMANCE_SIGNER_KEY, never on a command line.
+if [ -n "${VAULTODY_CONFORMANCE_SIGNER_KEY_FILE:-}" ]; then
+    key_file="$(cd "$(dirname "$VAULTODY_CONFORMANCE_SIGNER_KEY_FILE")" && pwd -P)/$(basename "$VAULTODY_CONFORMANCE_SIGNER_KEY_FILE")"
+    case "$key_file" in
+        "$root"/*) echo "the signing key must not be in the repository: keep it outside $root" >&2; exit 2 ;;
+    esac
+    if [ ! -f "$key_file" ] || [ -L "$key_file" ]; then
+        echo "VAULTODY_CONFORMANCE_SIGNER_KEY_FILE must be a regular file" >&2
+        exit 2
+    fi
+    mode="$(stat -f '%Lp' "$key_file" 2>/dev/null || stat -c '%a' "$key_file")"
+    case "$mode" in
+        600|400) ;;
+        *) echo "$key_file must be readable by its owner only (mode 0600; it is $mode)" >&2; exit 2 ;;
+    esac
+    VAULTODY_CONFORMANCE_SIGNER_KEY="$(cat "$key_file")"
+fi
+if [ -n "${VAULTODY_CONFORMANCE_SIGNER_KEY:-}" ]; then
+    export VAULTODY_CONFORMANCE_SIGNER_KEY
+fi
+
 umask 077
 if [ -z "$out" ]; then
     out="$(mktemp -d "${TMPDIR:-/tmp}/vaultody-conformance.XXXXXX")"
@@ -80,7 +104,7 @@ for client in "${clients[@]}"; do
                     if docker run --rm -i \
                         -e VAULTODY_BASE_URL -e VAULTODY_API_KEY -e VAULTODY_API_SECRET -e VAULTODY_PASSPHRASE \
                         -e VAULTODY_CONFORMANCE_RUN_ID -e VAULTODY_CONFORMANCE_BURST -e VAULTODY_CONFORMANCE_RPS \
-                        -e VAULTODY_CONFORMANCE_CASES \
+                        -e VAULTODY_CONFORMANCE_CASES -e VAULTODY_CONFORMANCE_SIGNER_KEY \
                         -v "$root:/sdk:ro" "${php_bin#docker:}" \
                         sh -c 'mkdir -m 700 /out && cat > /out/fixture.json && php -d display_errors=stderr /sdk/conformance/live/run-php.php /out && cat /out/results-php.json' \
                         < "$out/fixture.json" > "$out/results-php.json.part"; then

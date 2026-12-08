@@ -1,0 +1,38 @@
+# Documented, not published in the API reference yet: it moves into contract/openapi.json once the operation is
+# live on production and the published document lists it.
+# Request: query limit, startingAfter (both optional); cursor paging like List Vaults (limit default 50, at
+# most 100).
+operation: "GET /webhooks"
+operationId: listWebhooks
+group: webhooks
+slug: list-webhooks
+order: 2
+title: List Webhooks
+metaDescription: "List the webhooks your API key may see, with each webhook's URL, events, Vaults and status, whether created in the Dashboard or the API."
+summary: "Returns the webhooks of the API key's Vaults, created in the Dashboard or through the API, with each webhook's URL, events, Vaults and status, one page at a time."
+description: |
+  The list holds every webhook whose Vaults are all ones the API key may use, including webhooks waiting for
+  approval or deletion; their `status` says which. A webhook that also serves a Vault the key may not use is left
+  out. No webhook carries its Signing Secret, only `signingSecretLast4`.
+
+  The list is paginated: pass the `webhookId` of the last webhook on a page as `startingAfter` to get the next
+  page, and stop when `hasMore` is `false`. See [Rate Limits and Pagination](/get-started/rate-limits-and-pagination).
+
+  `context` is an optional value of your own that Vaultody returns unchanged in the response, so you can match
+  responses to requests.
+fields:
+  "limit": { description: "How many webhooks to return on one page: at most 100, and 50 when left out.", example: 50 }
+  "startingAfter": { description: "The `webhookId` of the last webhook on the previous page. The next page starts after it; leave it out for the first page.", example: "6a29c0f1e4b0a2000731c2d4" }
+  "webhookId": { description: "The webhook's ID. Pass it as `webhookId` to Get Webhook Details and Delete Webhook.", example: "6a29c0f1e4b0a2000731c2d4" }
+  "url": { description: "The URL Vaultody sends the events to.", example: "https://hooks.example.com/vaultody" }
+  "events": { description: "The events the webhook receives. [Events](/webhooks/events) lists them.", example: ["INCOMING_CONFIRMED_COIN_TX", "INCOMING_CONFIRMED_TOKEN_TX"] }
+  "vaultIds": { description: "The IDs of the Vaults whose events the webhook receives.", example: ["66d866bd469e1d00079d91d5"] }
+  "description": { description: "The note given to the webhook when it was created.", example: "Deposits" }
+  "status": { description: "Where the webhook stands: `pending_approval` (waits for an account owner's approval), `active`, or `deletion_pending` (a deletion waits for approval).", example: "active" }
+  "receivesEvents": { description: "Whether Vaultody sends the webhook events now: `true` while it is `active`, and while a deletion asked through the API waits for approval; `false` while it waits for approval, and after a deletion asked in the Dashboard.", example: true }
+  "createdThrough": { description: "Where the webhook was created: `api` or `dashboard`.", example: "api" }
+  "createdTimestamp": { description: "When the webhook was created, as a Unix timestamp in seconds.", example: 1796200000 }
+  "signingSecretLast4": { description: "The last 4 characters of the webhook's active Signing Secret, so you can check which secret you hold. Left out for a secret too short to show part of it.", example: "f3a1" }
+extraErrors: []
+events: []
+legacyUrls: []

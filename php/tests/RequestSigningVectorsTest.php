@@ -6,9 +6,15 @@ declare(strict_types=1);
 // RequestKeypair: the HMAC v2 string and signature, the secrets refused, and every authentication header of
 // a request, with and without a key pair.
 
+use Vaultody\Sdk\Http\HttpClient;
+use Vaultody\Sdk\Http\HttpRequest;
+use Vaultody\Sdk\Http\HttpResponse;
+use Vaultody\Sdk\Vaultody;
 use Vaultody\Sdk\Verify\Keys;
 use Vaultody\Sdk\Verify\SigningKey;
 use Vaultody\Sdk\Verify\UsageError;
+
+require_once __DIR__ . '/support/RecordingLogger.php';
 
 $hmac = vectors('request-hmac-v2.json');
 $full = vectors('request-full-v1.json');
@@ -32,6 +38,41 @@ foreach ($hmac['cases'] as $vector) {
         check(Keys::hmacV2Signature($secret, $request) === $expected['signature'], 'signature');
     };
 }
+
+// A vector the client methods produce, run through the client on the vector's clock, nonce and credentials: the request
+// it sends must be exactly the vector's, signature included.
+$tests['request-hmac-v2.json delete_without_body through the client: deleteWebhook sends exactly this request, signed as the vector'] = static function () use ($hmac): void {
+    $vector = array_values(array_filter($hmac['cases'], static fn (array $case): bool => $case['name'] === 'delete_without_body'))[0];
+    $request = $vector['request'];
+    $http = new class () implements HttpClient {
+        /** @var list<HttpRequest> */
+        public array $sent = [];
+
+        public function send(HttpRequest $request): HttpResponse
+        {
+            $this->sent[] = $request;
+
+            return new HttpResponse(200, [], '{"apiVersion":"2026-03-20","requestId":"r","data":{"item":{"webhookId":"6a29c0f1e4b0a2000731c2d4","status":"deletion_pending"}}}');
+        }
+    };
+    // An unsigned answer is accepted (a release candidate before production signs), whatever roots this build embeds.
+    $vaultody = new Vaultody([
+        'apiKey' => 'TEST-ONLY-key', 'apiSecret' => $vector['secret'], 'passphrase' => $request['passphrase'],
+        'apiVersion' => $request['apiVersion'], 'clock' => static fn (): int => (int) $request['timestamp'],
+        'nonce' => static fn (): string => $request['nonce'], 'httpClient' => $http, 'logger' => new RecordingLogger(),
+        'responseSignature' => 'when-present', 'sdkVersion' => '0.9.0-rc.1',
+    ]);
+    parse_str($request['query'], $query);
+    $webhookId = substr($request['path'], strlen('/webhooks/'));
+    check($vaultody->webhooks->deleteWebhook(['webhookId' => $webhookId], ['context' => $query['context']])->status === 'deletion_pending', 'answered');
+
+    check(count($http->sent) === 1, 'one request');
+    $sent = $http->sent[0];
+    check($sent->method === 'DELETE' && $sent->url === 'https://rest.vaultody.com' . $request['path'] . '?' . $request['query'], 'the request line: ' . $sent->method . ' ' . $sent->url);
+    check($sent->body === '' && !isset($sent->headers['content-type']), 'no body and no content type');
+    check($sent->headers['x-api-timestamp'] === $request['timestamp'] && $sent->headers['x-api-nonce'] === $request['nonce'] && $sent->headers['x-api-version'] === $request['apiVersion'], 'the signed headers');
+    check($sent->headers['x-api-sign'] === $vector['expected']['signature'], 'the signature of the vector');
+};
 
 $keyOf = static fn (string $name, string $accept): SigningKey => SigningKey::read(
     $accept === 'private' ? $full['keys'][$name]['privateKeyPkcs8Pem'] : $full['keys'][$name]['publicKeySpkiPem'],

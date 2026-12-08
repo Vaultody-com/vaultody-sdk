@@ -1,8 +1,9 @@
 """The remaining vector sets through both clients:
 
 - envelope-errors-v1.json: an answer → the result, or the typed error raised by _request();
-- pagination-v1.json: _paginate() makes exactly the vector's requests and yields its items;
-- path-encoding-v1.json: the request line each client sends;
+- pagination-v1.json: _paginate() makes exactly the vector's requests and yields its items, and so does
+  client.webhooks.list_webhooks for the listWebhooks vector;
+- path-encoding-v1.json: the request line each client sends (a DELETE's context in the query);
 - transport-errors-v1.json (Python rows): an httpx failure → TransportError.sent, and for a write the
   difference between "never sent" (resent) and "may have run" (RequestOutcomeUnknownError);
 - webhook-v1.json: client.webhooks.verify.
@@ -134,6 +135,19 @@ def test_paginate(kind, vector):
         assert (error, stop) == (None, vector["expected"]["stop"])
 
 
+def test_list_webhooks_through_its_method(kind):
+    vector = next(case for case in PAGINATION["cases"] if case["name"] == "listWebhooks_three_pages")
+    log = []
+    client = make_client(kind, None, transport=transport(page_answers(vector, log), log), **UNSIGNED)
+
+    async def scenario(api):
+        return await api.collect(api.client.webhooks.list_webhooks(limit=vector["limit"]))
+
+    items = run(kind, client, scenario)
+    assert [item[vector["cursorField"]] for item in items] == vector["expected"]["items"]
+    assert len(log) == len(vector["pages"]) and all(request.url.path == "/webhooks" for request in log)
+
+
 # -- path-encoding-v1.json --------------------------------------------------------------------------
 
 
@@ -142,13 +156,18 @@ def test_request_line(kind, vector):
     log = []
     client = make_client(kind, None, transport=transport(lambda request: httpx.Response(200, json=envelope_page([])), log), **UNSIGNED)
     query = [tuple(pair) for pair in vector["query"]]
+    method, context = "GET", None
+    if vector["name"].startswith("delete_"):
+        # A DELETE (deleteWebhook) is given its context as the call's own, which the client puts in the query.
+        method, context = "DELETE", dict(query).pop("context")
+        query = [pair for pair in query if pair[0] != "context"]
 
     async def scenario(api):
         if "error" in vector["expected"]:
             with pytest.raises(ParameterError) as raised:
-                await api.request("GET", vector["template"], path_params=vector["pathParams"], query=query)
+                await api.request(method, vector["template"], path_params=vector["pathParams"], query=query, context=context)
             return raised.value.code
-        await api.request("GET", vector["template"], path_params=vector["pathParams"], query=query)
+        await api.request(method, vector["template"], path_params=vector["pathParams"], query=query, context=context)
 
     outcome = run(kind, client, scenario)
     if "error" in vector["expected"]:
@@ -156,6 +175,7 @@ def test_request_line(kind, vector):
         assert log == []
     else:
         assert log[0].url.raw_path.decode("ascii") == vector["expected"]["target"]
+        assert log[0].method == method
 
 
 # -- transport-errors-v1.json -----------------------------------------------------------------------

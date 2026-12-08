@@ -9,11 +9,13 @@ use Vaultody\Sdk\Transport\Operation;
 /**
  * The operation table: one entry per documented operation, the data the client methods build, check and
  * send a request from. scripts/coverage.mjs checks every entry's method, path and parameters against the
- * published OpenAPI document (contract/openapi.json; listApiKeySigningKeys from contract/pending/), and
- * tests/ApiMethodsTest.php checks the types, the overlay fields and the models against it too.
+ * published OpenAPI document (contract/openapi.json; listApiKeySigningKeys and the four webhook operations from
+ * contract/pending/), and tests/ApiMethodsTest.php checks the types, the overlay fields and the models against it
+ * too.
  *
  * Each entry:
- *  - operationId, group (the client namespace: the docs group), method, path;
+ *  - operationId, group (the client namespace: the docs group), method (GET, POST, PUT or DELETE; a DELETE sends
+ *    no body, like a GET), path;
  *  - params: [['name', 'in' => 'path'|'query'|'body', 'required', 'type']]: one flat params argument holds
  *    them all; 'type' is 'string', 'integer', 'boolean', or ['type' => 'object', 'properties' => [...],
  *    'required' => [...]] / ['type' => 'array', 'items' => ...] / ['type' => 'integer', 'minimum', 'maximum']
@@ -32,6 +34,9 @@ use Vaultody\Sdk\Transport\Operation;
 final class Operations
 {
     private const LIMIT = ['type' => 'integer', 'minimum' => 1, 'maximum' => 50];
+    /** listWebhooks (pending in the docs) takes pages of up to 100. */
+    private const WEBHOOK_LIMIT = ['type' => 'integer', 'minimum' => 1, 'maximum' => 100];
+    private const STRINGS = ['type' => 'array', 'items' => 'string'];
 
     // The values each operation documents for a param; a value outside its list is refused before sending.
     private const BLOCKCHAIN = ['type' => 'string', 'enum' => [
@@ -510,6 +515,43 @@ final class Operations
             'retry' => 'read', 'paging' => 'offset', 'cursorField' => null, 'maxLimit' => 2, 'addresses' => null, 'vaultList' => false,
             'model' => Model\ApiKeySigningKey::class,
         ],
+
+        // Webhooks. Pending in the docs: the header of each contract/pending/webhooks/ file names the request's
+        // fields. The four answer one webhook each (Model\Webhook); only createWebhook's carries signingSecret.
+        [
+            'operationId' => 'createWebhook', 'group' => 'webhooks', 'method' => 'POST', 'path' => '/webhooks',
+            'params' => [
+                ['name' => 'description', 'in' => 'body', 'required' => false, 'type' => 'string'],
+                ['name' => 'events', 'in' => 'body', 'required' => true, 'type' => self::STRINGS],
+                ['name' => 'url', 'in' => 'body', 'required' => true, 'type' => 'string'],
+                ['name' => 'vaultIds', 'in' => 'body', 'required' => true, 'type' => self::STRINGS],
+            ],
+            'retry' => 'write', 'model' => Model\Webhook::class,
+        ] + self::NONE,
+        [
+            'operationId' => 'listWebhooks', 'group' => 'webhooks', 'method' => 'GET', 'path' => '/webhooks',
+            'params' => [
+                ['name' => 'limit', 'in' => 'query', 'required' => false, 'type' => self::WEBHOOK_LIMIT],
+                ['name' => 'startingAfter', 'in' => 'query', 'required' => false, 'type' => 'string'],
+            ],
+            'retry' => 'read', 'paging' => 'cursor', 'cursorField' => 'webhookId', 'maxLimit' => 100, 'addresses' => null, 'vaultList' => false,
+            'model' => Model\Webhook::class,
+        ],
+        [
+            'operationId' => 'getWebhookDetails', 'group' => 'webhooks', 'method' => 'GET', 'path' => '/webhooks/{webhookId}',
+            'params' => [
+                ['name' => 'webhookId', 'in' => 'path', 'required' => true, 'type' => 'string'],
+            ],
+            'retry' => 'read', 'model' => Model\Webhook::class,
+        ] + self::NONE,
+        // A DELETE sends no body: the context, when given, goes in the query.
+        [
+            'operationId' => 'deleteWebhook', 'group' => 'webhooks', 'method' => 'DELETE', 'path' => '/webhooks/{webhookId}',
+            'params' => [
+                ['name' => 'webhookId', 'in' => 'path', 'required' => true, 'type' => 'string'],
+            ],
+            'retry' => 'write', 'model' => Model\Webhook::class,
+        ] + self::NONE,
     ];
 
     /** @var array<string, array<string, mixed>>|null */
@@ -553,7 +595,8 @@ final class Operations
             retry: $entry['retry'],
             pathParams: $in('path'),
             queryParams: $in('query'),
-            hasBody: $entry['method'] !== 'GET',
+            // GET and DELETE send no body: their context goes in the query.
+            hasBody: in_array($entry['method'], ['POST', 'PUT'], true),
             paging: $entry['paging'],
             cursorField: $entry['cursorField'],
             maxLimit: $entry['maxLimit'] ?? 50,

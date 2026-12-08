@@ -10,6 +10,7 @@ const { VaultAccounts } = require('./vaultAccounts');
 const { AssetsAddresses } = require('./assetsAddresses');
 const { Transactions } = require('./transactions');
 const { ApiKeys } = require('./apiKeys');
+const { Webhooks } = require('./webhooks');
 
 /** Client namespace → its class, in the order of the API reference. */
 const NAMESPACES = Object.freeze({
@@ -18,6 +19,8 @@ const NAMESPACES = Object.freeze({
     assetsAddresses: AssetsAddresses,
     transactions: Transactions,
     apiKeys: ApiKeys,
+    // The client adds verify to this one (client.js).
+    webhooks: Webhooks,
 });
 
 module.exports = {

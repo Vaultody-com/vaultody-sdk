@@ -176,6 +176,14 @@ function buildPathEncoding() {
             target: '/utils/xrp/testnet/addresses/encode/rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY/12345',
         },
         {
+            name: 'delete_context_in_query',
+            description: 'A DELETE (deleteWebhook) sends no body, so the context goes in the query, as on a GET.',
+            template: '/webhooks/{webhookId}',
+            pathParams: { webhookId: '6a29c0f1e4b0a2000731c2d4' },
+            query: [['context', 'order-1842']],
+            target: '/webhooks/6a29c0f1e4b0a2000731c2d4?context=order-1842',
+        },
+        {
             name: 'dot_segment_with_text',
             description: 'Dots inside a value are fine; only a whole "." or ".." segment is refused.',
             template: '/vaults/{vaultId}/addresses/{address}/balance',
@@ -647,7 +655,7 @@ function buildPagination() {
     const requestsFor = (field, pages, limit) => pages.map((page, index) => ({ startingAfter: index === 0 ? null : pages[index - 1].items[pages[index - 1].items.length - 1][field], limit }));
 
     // The operation's largest page: limit's maximum in the published document; the pending
-    // listApiKeySigningKeys holds at most two keys.
+    // listApiKeySigningKeys holds at most two keys, and the pending listWebhooks takes a limit of at most 100.
     const openapi = readJson(path.join(ROOT, 'contract', 'openapi.json'));
     const maxLimitOf = {};
     for (const item of Object.values(openapi.paths)) {
@@ -659,6 +667,7 @@ function buildPagination() {
         }
     }
     maxLimitOf.listApiKeySigningKeys = 2;
+    maxLimitOf.listWebhooks = 100;
 
     const cases = [];
     for (const [operationId, entry] of Object.entries(overlay)) {

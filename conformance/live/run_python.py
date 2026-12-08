@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 import httpx
 
 import vaultody_sdk
-from vaultody_sdk import ApiError, AsyncVaultody, FileVaultKeyStore, MemoryVaultKeyStore, Vaultody, VaultKeyStoreError
+from vaultody_sdk import ApiError, AsyncVaultody, FileVaultKeyStore, MemoryVaultKeyStore, PemSigner, Vaultody, VaultKeyStoreError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -59,6 +59,15 @@ def test_root_pem():
         der_base64 = json.load(handle)["keys"]["roots"]["current"]["publicKeySpkiDerBase64"]
     lines = [der_base64[i:i + 64] for i in range(0, len(der_base64), 64)]
     return "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n".format("\n".join(lines))
+
+
+def skip_reason(spec, fixture):
+    """lib.js skipReason: a fixture value "requires" names is missing, or one "unless" names is set; else None."""
+    missing = next((name for name in spec.get("requires", []) if fixture.get(name) is None), None)
+    if missing is not None:
+        return "no fixture." + missing
+    present = next((name for name in spec.get("unless", []) if fixture.get(name) is not None), None)
+    return None if present is None else "fixture.{} is set".format(present)
 
 
 def resolve(value, fixture, items, client, run):
@@ -282,6 +291,9 @@ async def run(client_kind, out):
     if origin in PRODUCTION_ORIGINS:
         raise SystemExit("the live conformance run never targets the production API")
     api_key, api_secret, passphrase = env("VAULTODY_API_KEY"), env("VAULTODY_API_SECRET"), env("VAULTODY_PASSPHRASE")
+    # The API key's request-signing private key, PEM (run.sh reads it from a file outside the repository): every
+    # client signs with it. Never written or printed.
+    signer_key = os.environ.get("VAULTODY_CONFORMANCE_SIGNER_KEY") or None
     burst = int(os.environ.get("VAULTODY_CONFORMANCE_BURST") or "0")
     rps = float(os.environ["VAULTODY_CONFORMANCE_RPS"]) if os.environ.get("VAULTODY_CONFORMANCE_RPS") else None
     run_id = os.environ.get("VAULTODY_CONFORMANCE_RUN_ID") or str(int(time.time() * 1000))
@@ -315,6 +327,8 @@ async def run(client_kind, out):
             options["max_requests_per_second"] = rate
         if roots is not None:
             options["roots"] = roots
+        if signer_key is not None:
+            options["signer"] = PemSigner(signer_key)
         if client_kind == "async":
             return AsyncVaultody(api_key, api_secret, pass_phrase or passphrase, transport=AsyncCountingTransport(recorder), **options)
         return Vaultody(api_key, api_secret, pass_phrase or passphrase, transport=CountingTransport(recorder), **options)
@@ -332,6 +346,10 @@ async def run(client_kind, out):
 
     async def run_case(spec):
         result = {"id": spec["id"], "group": spec["group"], "op": spec["op"], "class": spec["class"], "kind": spec["kind"]}
+        skip = skip_reason(spec, fixture)
+        if skip is not None:
+            result["skipped"] = skip
+            return result
         params, missing = resolved(spec["params"])
         if missing:
             result["skipped"] = "no " + missing

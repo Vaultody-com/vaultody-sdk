@@ -22,6 +22,7 @@ use Vaultody\Sdk\Envelope;
 use Vaultody\Sdk\Exception\AddressVerificationError;
 use Vaultody\Sdk\Exception\ApiError;
 use Vaultody\Sdk\Exception\ConfigurationError;
+use Vaultody\Sdk\Exception\ConflictError;
 use Vaultody\Sdk\Exception\NotFoundError;
 use Vaultody\Sdk\Exception\PaginationError;
 use Vaultody\Sdk\Exception\ParameterError;
@@ -31,6 +32,7 @@ use Vaultody\Sdk\Model\ApiKeySigningKey;
 use Vaultody\Sdk\Model\Model;
 use Vaultody\Sdk\Model\Page;
 use Vaultody\Sdk\Model\Vault;
+use Vaultody\Sdk\Model\Webhook;
 use Vaultody\Sdk\Operations;
 use Vaultody\Sdk\Retry;
 use Vaultody\Sdk\Transport\Meta;
@@ -38,6 +40,7 @@ use Vaultody\Sdk\Transport\Operation;
 use Vaultody\Sdk\VaultKeys\MemoryVaultKeyStore;
 use Vaultody\Sdk\Vaultody;
 use Vaultody\Sdk\Verify\Keys;
+use Vaultody\Sdk\Webhooks;
 
 $gateway = MockGateway::start();
 $full = vectors('request-full-v1.json');
@@ -74,6 +77,72 @@ $errorExample = static function (string $operationId) use ($documented): array {
     }
     throw new RuntimeException('no documented error for ' . $operationId);
 };
+
+/**
+ * The docs file of a webhook operation, pending in the docs (contract/pending/webhooks/): its method and path, its
+ * fields with their examples (request and answer fields together), and its request example. The files hold flow
+ * values that are JSON, and a request example of nested keys, which is all this reads.
+ *
+ * @return array{method: string, path: string, fields: array<string, mixed>, request: array<string, mixed>}
+ */
+$webhookDoc = static function (string $operationId) use ($root): array {
+    foreach (glob($root . '/contract/pending/webhooks/*.yaml') ?: [] as $file) {
+        $text = (string) file_get_contents($file);
+        if (preg_match('/^operationId: ' . $operationId . '$/m', $text) !== 1) {
+            continue;
+        }
+        preg_match('/^operation: "([A-Z]+) ([^"]+)"$/m', $text, $operation);
+        preg_match_all('/^  "([A-Za-z0-9]+)": \{ description: "(?:[^"\\\\]|\\\\.)*", example: (.+) \}$/m', $text, $fields, PREG_SET_ORDER);
+        $value = static function (string $text): mixed {
+            if (preg_match('/^\{ ([A-Za-z]+): (.+) \}$/', $text, $map) === 1) {
+                return [$map[1] => json_decode($map[2], true, 512, JSON_THROW_ON_ERROR)];
+            }
+            if ($text === '{}') {
+                return [];
+            }
+            $json = json_decode($text, true);
+
+            return $json !== null || $text === 'null' ? $json : $text;
+        };
+        // examples.request: nested keys, two spaces a level.
+        $request = [];
+        $stack = [&$request];
+        $at = strpos($text, "\n  request:\n");
+        $lines = $at === false ? [] : explode("\n", substr($text, $at + strlen("\n  request:\n")));
+        foreach ($lines as $line) {
+            if (preg_match('/^((?:  )+)([A-Za-z]+):(?: (.*))?$/', $line, $key) !== 1 || strlen($key[1]) < 4) {
+                break;
+            }
+            $depth = intdiv(strlen($key[1]), 2) - 2;
+            array_splice($stack, $depth + 1);
+            if (($key[3] ?? '') === '') {
+                $stack[$depth][$key[2]] = [];
+                $stack[] = &$stack[$depth][$key[2]];
+            } else {
+                $stack[$depth][$key[2]] = $value($key[3]);
+            }
+        }
+
+        return [
+            'method' => $operation[1],
+            'path' => $operation[2],
+            'fields' => array_combine(array_column($fields, 1), array_map(static fn (array $field): mixed => json_decode($field[2], true, 512, JSON_THROW_ON_ERROR), $fields)),
+            'request' => $request,
+        ];
+    }
+    throw new RuntimeException('no docs file for ' . $operationId);
+};
+/** The four webhook operations, pending in the docs: params from the header comment of each file. */
+$webhookParams = [
+    // "Request: body data.item: url, events, vaultIds (required), description (optional)."
+    'createWebhook' => ['description' => ['body', false], 'events' => ['body', true], 'url' => ['body', true], 'vaultIds' => ['body', true]],
+    // "Request: query limit, startingAfter (both optional)."
+    'listWebhooks' => ['limit' => ['query', false], 'startingAfter' => ['query', false]],
+    // "Request: path webhookId (required)."
+    'getWebhookDetails' => ['webhookId' => ['path', true]],
+    // "Request: path webhookId (required), no body."
+    'deleteWebhook' => ['webhookId' => ['path', true]],
+];
 
 /** A client against the mock gateway, trusting the TEST-ONLY current root, with no real waiting. */
 $client = static function (array $options = []) use ($gateway, $full): Vaultody {
@@ -292,8 +361,8 @@ $tests['every documented operation has a test here'] = static function () use ($
     $published = array_keys($documented);
     sort($published);
     check($ids === $published && count($ids) === 31, 'the published operations');
-    // listApiKeySigningKeys, pending in the docs, has its own test below.
-    check(count(Operations::ALL) === count($cases) + 1, 'and the pending one');
+    // listApiKeySigningKeys and the four webhook operations, pending in the docs, have their own tests below.
+    check(count(Operations::ALL) === count($cases) + 5, 'and the pending ones');
 };
 
 foreach ($cases as $operationId => $case) {
@@ -466,6 +535,195 @@ $tests['apiKeys.listApiKeySigningKeys: GET /api-keys/current/signing-keys with n
     $gateway->set(['signingKeys' => $keys, 'routes' => [$path => [['status' => 503, 'body' => 'Service Unavailable']]]]);
     check(count($vaultody->apiKeys->listApiKeySigningKeys()->items) === 2, 'a read retried');
     check(count($gateway->requests()) === 2, 'once');
+};
+
+// The webhook operations, pending in the docs, which give no answer examples: the mock gateway answers them from its
+// own state as the API does (support/mock-gateway.php, as conformance/mock-gateway/index.js).
+
+$tests['webhooks: the four operations sit beside verify, check their params before anything is sent, and need the client'] = static function () use ($client, $gateway, $webhookDoc): void {
+    $webhooks = $client()->webhooks;
+    check($webhooks instanceof Webhooks, 'the class that verifies deliveries');
+    $create = $webhookDoc('createWebhook')['request']['body']['data']['item'];
+    // Made without the client, it only verifies deliveries.
+    foreach (['createWebhook' => $create, 'listWebhooks' => [], 'getWebhookDetails' => ['webhookId' => 'w'], 'deleteWebhook' => ['webhookId' => 'w']] as $method => $params) {
+        thrown(static fn () => (new Webhooks())->{$method}($params), ConfigurationError::class);
+    }
+    $refused = static function (callable $call, string $code, ?string $param = null): bool {
+        $error = thrown($call, ParameterError::class);
+
+        return $error->code === $code && ($param === null || $error->param === $param);
+    };
+    check($refused(static fn () => $webhooks->createWebhook(['secret' => 'x'] + $create), 'unknown_param', 'secret'), 'an undocumented param');
+    foreach (['url', 'events', 'vaultIds'] as $name) {
+        $without = $create;
+        unset($without[$name]);
+        check($refused(static fn () => $webhooks->createWebhook($without), 'missing_param', $name), 'missing ' . $name);
+    }
+    check($refused(static fn () => $webhooks->createWebhook(['events' => 'INCOMING_CONFIRMED_COIN_TX'] + $create), 'invalid_param', 'events'), 'events is a list');
+    check($refused(static fn () => $webhooks->createWebhook(['vaultIds' => [7]] + $create), 'invalid_param', 'vaultIds[0]'), 'of strings');
+    check($refused(static fn () => $webhooks->createWebhook(['description' => 3] + $create), 'invalid_param', 'description'), 'a description is a string');
+    check($refused(static fn () => $webhooks->createWebhook(['context' => 'c'] + $create), 'unknown_param', 'context'), 'context is a call option');
+    check($refused(static fn () => $webhooks->createWebhook($create, ['timeoutSeconds' => 1]), 'unknown_option'), 'an unknown option');
+    check($refused(static fn () => $webhooks->listWebhooks(['limit' => 101]), 'invalid_param', 'limit'), 'at most 100 a page');
+    check($refused(static fn () => $webhooks->listWebhooks(['limit' => 0]), 'invalid_param', 'limit'), 'at least 1');
+    check($refused(static fn () => $webhooks->listWebhooks(['offset' => 0]), 'unknown_param', 'offset'), 'no offset');
+    check($refused(static fn () => $webhooks->getWebhookDetails([]), 'missing_param', 'webhookId'), 'get needs the id');
+    check($refused(static fn () => $webhooks->deleteWebhook(['webhookId' => 7]), 'invalid_param', 'webhookId'), 'the id is a string');
+    check($refused(static fn () => $webhooks->deleteWebhook(['webhookId' => 'w', 'url' => 'https://hooks.example.com/x']), 'unknown_param', 'url'), 'a delete takes no body');
+    check($gateway->requests() === [], 'nothing was sent');
+};
+
+$tests['webhooks.createWebhook: POST /webhooks with the documented request, a 201 webhook with its signingSecret, waiting for approval; errors typed; the write retry rule'] = static function () use ($client, $gateway, $webhookDoc, $assertModel): void {
+    $vaultody = $client();
+    $example = $webhookDoc('createWebhook')['request']['body'];
+    $item = $example['data']['item'];
+    $webhook = $vaultody->webhooks->createWebhook($item, ['context' => $example['context']]);
+    $requests = $gateway->requests();
+    // The client has response-signing roots: its first write is preceded by one signed read.
+    check(count($requests) === 2 && $requests[0]['path'] === Keys::SIGNING_KEYS_PATH, 'a signed read before the first write');
+    $request = $requests[1];
+    check($request['method'] === 'POST' && $request['uri'] === '/webhooks' && $request['hmacValid'] === true, 'POST /webhooks, signed: ' . $request['uri']);
+    check($request['contentType'] === 'application/json' && json_decode($request['body'], true) === $example, 'the body is the documented request: ' . $request['body']);
+
+    $stored = $gateway->webhooks()[0];
+    check($webhook instanceof Webhook && $webhook->webhookId === $stored['webhookId'], 'a Webhook');
+    $assertModel($webhook, $webhook->raw, 'createWebhook');
+    check($webhook->status === 'pending_approval' && $webhook->receivesEvents === false && $webhook->createdThrough === 'api', 'waiting for an owner\'s approval');
+    check($webhook->url === $item['url'] && $webhook->events === $item['events'] && $webhook->vaultIds === $item['vaultIds'] && $webhook->description === $item['description'], 'as asked');
+    check(preg_match('/^[0-9a-f]{64}$/D', (string) $webhook->signingSecret) === 1 && $webhook->signingSecret === $stored['signingSecret'], 'its signing secret, this once');
+    check($webhook->signingSecretLast4 === substr($stored['signingSecret'], -4) && is_int($webhook->createdTimestamp), 'its last 4 characters, and when');
+    check($webhook->meta->signature === 'verified' && $webhook->meta->context === $example['context'] && $webhook->meta->replayed === false, 'meta');
+
+    // The same URL again, with a new nonce: refused as typed errors, not retried.
+    $before = count($gateway->requests());
+    $error = thrown(static fn () => $vaultody->webhooks->createWebhook($item), ConflictError::class);
+    check($error->code === 'already_exists' && $error->status === 409, 'already_exists');
+    check(count($gateway->requests()) === $before + 1, 'not retried');
+    check(thrown(static fn () => $vaultody->webhooks->createWebhook(['url' => 'http://hooks.example.com/plain'] + $item), ConflictError::class)->code === 'invalid_use_of_http', 'https only');
+    // At most 3 webhooks created through the API wait for approval at a time.
+    $vaultody->webhooks->createWebhook(['url' => 'https://hooks.example.com/2'] + $item);
+    $vaultody->webhooks->createWebhook(['url' => 'https://hooks.example.com/3'] + $item);
+    $error = thrown(static fn () => $vaultody->webhooks->createWebhook(['url' => 'https://hooks.example.com/4'] + $item), ApiError::class);
+    $class = Envelope::errorClassFor(403, 'webhook_pending_requests_limit_reached');
+    check($error instanceof $class && $error->code === 'webhook_pending_requests_limit_reached' && $error->status === 403, 'the pending limit, a ' . $class);
+    check(count($gateway->webhooks()) === 3, 'three made');
+
+    // A write that may have run is never sent again.
+    $gateway->reset();
+    $gateway->set(['routes' => ['/webhooks' => [['status' => 500, 'body' => '{"error":{"code":"unexpected_server_error"}}']]]]);
+    thrown(static fn () => $vaultody->webhooks->createWebhook($item), RequestOutcomeUnknownError::class);
+    check(count($gateway->requestsExcept([Keys::SIGNING_KEYS_PATH])) === 1, 'a write is not sent again');
+};
+
+$tests['webhooks.createWebhook: an answer lost after the webhook was made is resent with the same nonce; the replayed first answer comes without signingSecret'] = static function () use ($client, $gateway, $webhookDoc, $full): void {
+    $dir = sys_get_temp_dir() . '/vaultody-webhooks-' . bin2hex(random_bytes(6));
+    mkdir($dir, 0700);
+    file_put_contents($dir . '/private.pem', $full['keys']['ed25519']['privateKeyPkcs8Pem']);
+    $vaultody = $client(['privateKeyFile' => $dir . '/private.pem', 'timeoutSeconds' => 1]);
+    // The key pair is confirmed active, so a write whose answer was lost may be resent as it was.
+    $gateway->set(['signingKeys' => [['fingerprint' => $full['keys']['ed25519']['fingerprint'], 'algorithm' => 'ed25519', 'status' => 'active']], 'delays' => ['/webhooks' => [1500]]]);
+    $webhook = $vaultody->webhooks->createWebhook($webhookDoc('createWebhook')['request']['body']['data']['item']);
+    unlink($dir . '/private.pem');
+    rmdir($dir);
+
+    $stored = $gateway->webhooks();
+    check(count($stored) === 1, 'made once');
+    $creates = array_values(array_filter($gateway->requests(), static fn (array $request): bool => $request['method'] === 'POST'));
+    check(count($creates) === 2 && $creates[0]['nonce'] === $creates[1]['nonce'] && $creates[0]['body'] === $creates[1]['body'], 'one resend of the same request');
+    check($webhook->meta->replayed === true && $webhook->webhookId === $stored[0]['webhookId'] && $webhook->status === 'pending_approval', 'the first answer, replayed');
+    check($webhook->signingSecret === null && !array_key_exists('signingSecret', $webhook->raw), 'without the signing secret');
+    check($webhook->signingSecretLast4 === substr($stored[0]['signingSecret'], -4), 'with its last 4 characters only');
+};
+
+$tests['webhooks.getWebhookDetails and deleteWebhook: GET and DELETE /webhooks/{webhookId}; a DELETE sends no body and no content type, its context in the query; approval, deletion and their refusals'] = static function () use ($client, $gateway, $webhookDoc, $assertModel): void {
+    $vaultody = $client();
+    $created = $vaultody->webhooks->createWebhook($webhookDoc('createWebhook')['request']['body']['data']['item']);
+    $id = $created->webhookId;
+    $path = '/webhooks/' . $id;
+    $last = static function () use ($gateway): array {
+        $requests = $gateway->requests();
+
+        return $requests[count($requests) - 1];
+    };
+
+    // Waiting for an owner's approval: no secret, and no deletion (an owner rejects it in the mobile app instead).
+    $details = $vaultody->webhooks->getWebhookDetails(['webhookId' => $id], ['context' => 'poll']);
+    check($last()['method'] === 'GET' && $last()['uri'] === $path . '?context=poll' && $last()['body'] === '', 'GET, the context in the query: ' . $last()['uri']);
+    $assertModel($details, $details->raw, 'getWebhookDetails');
+    check($details->status === 'pending_approval' && $details->signingSecret === null && $details->signingSecretLast4 === $created->signingSecretLast4, 'waiting, without the secret');
+    check($details->meta->context === 'poll' && $details->meta->signature === 'verified', 'meta');
+    $error = thrown(static fn () => $vaultody->webhooks->deleteWebhook(['webhookId' => $id]), ConflictError::class);
+    check($error->code === 'webhook_not_deletable' && $error->status === 409, 'not deletable while it waits');
+    check($last()['method'] === 'DELETE' && $last()['uri'] === $path && $last()['body'] === '' && $last()['contentType'] === '' && $last()['hmacValid'] === true, 'DELETE: no body, no content type, signed');
+
+    // Approved in the mobile app.
+    $gateway->updateWebhook($id, ['status' => 'active', 'receivesEvents' => true]);
+    check($vaultody->webhooks->getWebhookDetails(['webhookId' => $id])->status === 'active', 'active');
+
+    // A deletion waits for an owner too; the webhook keeps receiving events meanwhile.
+    $deleted = $vaultody->webhooks->deleteWebhook(['webhookId' => $id], ['context' => 'bye']);
+    check($last()['method'] === 'DELETE' && $last()['uri'] === $path . '?context=bye' && $last()['body'] === '' && $last()['contentType'] === '', 'the context in the query: ' . $last()['uri']);
+    $assertModel($deleted, $deleted->raw, 'deleteWebhook');
+    check($deleted instanceof Webhook && $deleted->status === 'deletion_pending' && $deleted->receivesEvents === true, 'deletion pending, still receiving events');
+    check($deleted->meta->context === 'bye' && $deleted->meta->signature === 'verified' && $deleted->signingSecret === null, 'meta');
+    check($vaultody->webhooks->deleteWebhook(['webhookId' => $id])->raw === $deleted->raw, 'a repeated delete answers the webhook as it is');
+
+    // Unknown ids: the documented request, and one percent-encoded outside the unreserved set, "/" included.
+    foreach (['getWebhookDetails', 'deleteWebhook'] as $method) {
+        $documentedId = $webhookDoc($method)['request']['path']['webhookId'];
+        $error = thrown(static fn () => $vaultody->webhooks->{$method}(['webhookId' => $documentedId]), NotFoundError::class);
+        check($error->code === 'resource_not_found' && $last()['uri'] === '/webhooks/' . $documentedId, $method . ': the documented request, ' . $last()['uri']);
+        $error = thrown(static fn () => $vaultody->webhooks->{$method}(['webhookId' => 'A 1/ü']), NotFoundError::class);
+        check($error->code === 'resource_not_found' && $last()['uri'] === '/webhooks/A%201%2F%C3%BC', $method . ': resource_not_found, ' . $last()['uri']);
+    }
+
+    // The retry rule of each: a read is retried, re-signed; a delete that may have run is never sent again.
+    $before = count($gateway->requests());
+    $gateway->set(['routes' => [$path => [['status' => 503, 'body' => 'Service Unavailable']]]]);
+    check($vaultody->webhooks->getWebhookDetails(['webhookId' => $id])->webhookId === $id, 'answered after the retry');
+    $nonces = array_column(array_slice($gateway->requests(), $before), 'nonce');
+    check(count($nonces) === 2 && $nonces[0] !== $nonces[1], 'a read retried once, re-signed');
+    $before = count($gateway->requests());
+    $gateway->set(['routes' => [$path => [['status' => 500, 'body' => '{"error":{"code":"unexpected_server_error"}}']]]]);
+    thrown(static fn () => $vaultody->webhooks->deleteWebhook(['webhookId' => $id]), RequestOutcomeUnknownError::class);
+    check(count($gateway->requests()) === $before + 1, 'a delete is not sent again');
+};
+
+$tests['webhooks.listWebhooks: GET /webhooks, pages of up to 100 (100 asked when no limit is given), every page reached through webhookId, no signing secret'] = static function () use ($client, $gateway, $assertModel): void {
+    $vaultody = $client();
+    $webhooks = [];
+    for ($i = 1; $i <= 5; $i++) {
+        $webhooks[] = [
+            'webhookId' => sprintf('6a29c0f1e4b0a20007310%03d', $i), 'url' => 'https://hooks.example.com/' . $i,
+            'events' => ['INCOMING_CONFIRMED_COIN_TX'], 'vaultIds' => ['66d866bd469e1d00079d91d5'],
+            'status' => $i === 1 ? 'pending_approval' : 'active', 'receivesEvents' => $i !== 1,
+            'createdThrough' => $i === 5 ? 'dashboard' : 'api', 'createdTimestamp' => 1796200000 + $i,
+            'signingSecretLast4' => 'f3a' . $i, 'signingSecret' => str_repeat((string) $i, 64),
+        ];
+    }
+    $gateway->set(['webhooks' => $webhooks]);
+
+    $page = $vaultody->webhooks->listWebhooks([], ['context' => 'all']);
+    $request = $gateway->requests()[0];
+    check($request['method'] === 'GET' && $request['uri'] === '/webhooks?limit=100&context=all' && $request['body'] === '', 'the largest page when none is asked: ' . $request['uri']);
+    check(count($page->items) === 5 && !$page->hasMore && $page->limit === 100 && $page->nextPage() === null, 'one page');
+    check($page->meta->context === 'all' && $page->meta->signature === 'verified', 'meta');
+    foreach ($page->items as $index => $webhook) {
+        check($webhook instanceof Webhook && $webhook->webhookId === $webhooks[$index]['webhookId'], 'a Webhook, in order');
+        $assertModel($webhook, $webhook->raw, 'listWebhooks[' . $index . ']');
+        check($webhook->signingSecret === null && $webhook->signingSecretLast4 === $webhooks[$index]['signingSecretLast4'], 'no secret in a list');
+    }
+    check($page->items[0]->status === 'pending_approval' && $page->items[4]->createdThrough === 'dashboard', 'waiting ones and Dashboard ones too');
+
+    $before = count($gateway->requests());
+    $seen = [];
+    foreach ($vaultody->webhooks->listWebhooks(['limit' => 2]) as $webhook) {
+        $seen[] = $webhook->webhookId;
+    }
+    check($seen === array_column($webhooks, 'webhookId'), 'every webhook, in order: ' . json_encode($seen));
+    $uris = array_column(array_slice($gateway->requests(), $before), 'uri');
+    $expected = ['/webhooks?limit=2', '/webhooks?limit=2&startingAfter=' . $webhooks[1]['webhookId'], '/webhooks?limit=2&startingAfter=' . $webhooks[3]['webhookId']];
+    check($uris === $expected, 'three pages, each after the last webhookId: ' . json_encode($uris));
 };
 
 $tests['assetsAddresses.getAddressBalance: the docs name no cursor field, so the SDK never pages it on its own; startingAfter by hand works'] = static function () use ($client, $gateway, $successExample, $json): void {
@@ -725,7 +983,7 @@ $sortRequired = static function (mixed $type) use (&$sortRequired): mixed {
     return $type;
 };
 
-$tests['operation table: every param with its place, required flag, JSON type and documented values, at every depth, as the contract documents; the overlay fields'] = static function () use ($documented, $overlay, $notation, $sortRequired, $contract): void {
+$tests['operation table: every param with its place, required flag, JSON type and documented values, at every depth, as the contract documents; the overlay fields'] = static function () use ($documented, $overlay, $notation, $sortRequired, $contract, $webhookDoc, $webhookParams): void {
     foreach (Operations::ALL as $entry) {
         $id = $entry['operationId'];
         check(($overlay[$id]['retry'] ?? null) === $entry['retry'], $id . ' retry');
@@ -734,6 +992,32 @@ $tests['operation table: every param with its place, required flag, JSON type an
         if ($id === 'listApiKeySigningKeys') {
             // Pending: the docs declare no params; offset-paged with at most two keys (overlay).
             check($entry['params'] === [] && $entry['paging'] === ($overlay[$id]['paging'] ?? null) && $entry['maxLimit'] === 2, $id);
+            continue;
+        }
+        if (isset($webhookParams[$id])) {
+            // Pending: method and path from the docs file, the params from its header comment, each typed as its
+            // example (a list of strings for events and vaultIds); limit is 1 to 100 ("at most 100").
+            $doc = $webhookDoc($id);
+            check($entry['group'] === 'webhooks' && $entry['method'] === $doc['method'] && $entry['path'] === $doc['path'], $id . ' method and path');
+            $expected = [];
+            foreach ($webhookParams[$id] as $name => [$in, $required]) {
+                $example = $doc['fields'][$name];
+                $type = match (true) {
+                    $name === 'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100],
+                    is_array($example) => ['type' => 'array', 'items' => 'string'],
+                    default => 'string',
+                };
+                check(!is_array($example) || array_filter($example, 'is_string') === $example, $id . '.' . $name . ' is a list of strings');
+                $expected[$name] = ['in' => $in, 'required' => $required, 'type' => $type];
+            }
+            $actual = [];
+            foreach ($entry['params'] as $param) {
+                $actual[$param['name']] = ['in' => $param['in'], 'required' => $param['required'], 'type' => $param['type']];
+            }
+            check($actual == $expected, $id . ' params differ: ' . json_encode($actual) . ' vs ' . json_encode($expected));
+            $paged = $id === 'listWebhooks';
+            check($entry['paging'] === ($paged ? 'cursor' : 'none') && $entry['maxLimit'] === ($paged ? 100 : null), $id . ' paging');
+            check($entry['model'] === Webhook::class, $id . ' answers a Webhook');
             continue;
         }
         $operation = $documented[$id]['operation'];
@@ -766,7 +1050,7 @@ $tests['operation table: every param with its place, required flag, JSON type an
     check(array_column(array_filter(Operations::ALL, static fn (array $entry): bool => $entry['vaultList']), 'operationId') === ['listVaults'], 'the one source of vault xpubs');
 };
 
-$tests['models: every documented answer field is a model field of its type, at every depth, and every model field is documented'] = static function () use ($documented, $root): void {
+$tests['models: every documented answer field is a model field of its type, at every depth, and every model field is documented'] = static function () use ($documented, $root, $webhookDoc, $webhookParams, $assertModel): void {
     $seen = [];
     $walk = static function (array $schema, string $class, string $at) use (&$walk, &$seen): void {
         $fields = Model::fieldsOf($class);
@@ -807,6 +1091,26 @@ $tests['models: every documented answer field is a model field of its type, at e
             $seen[ApiKeySigningKey::class] = array_fill_keys($names, true);
             continue;
         }
+        if (isset($webhookParams[$id])) {
+            // Pending: the docs file lists the answer's fields with the request's; a query param is no answer field.
+            $fields = Model::fieldsOf(Webhook::class);
+            $answer = [];
+            foreach ($webhookDoc($id)['fields'] as $name => $example) {
+                if (($webhookParams[$id][$name][0] ?? null) === 'query') {
+                    continue;
+                }
+                $php = match (get_debug_type($example)) {
+                    'array', 'int', 'bool' => get_debug_type($example),
+                    default => 'string',
+                };
+                check(isset($fields[$name]) && in_array($php, $fields[$name]['types'], true), sprintf('%s.%s is %s; Webhook::$%s takes %s', $id, $name, $php, $name, implode('|', $fields[$name]['types'] ?? [])));
+                $seen[Webhook::class][$name] = true;
+                $answer[$name] = $example;
+            }
+            // The documented examples, read as an answer.
+            $assertModel(Webhook::fromArray($answer), $answer, $id);
+            continue;
+        }
         $operation = $documented[$id]['operation'];
         $data = $operation['responses'][array_values(array_filter(array_keys($operation['responses']), static fn ($code): bool => str_starts_with((string) $code, '2')))[0]]['content']['application/json']['schema']['properties']['data'];
         $walk(isset($data['properties']['items']) ? $data['properties']['items']['items'] : $data['properties']['item'], $entry['model'], $id);
@@ -824,13 +1128,14 @@ $tests['models: every documented answer field is a model field of its type, at e
 };
 
 $tests['methods: one per operation, in its docs group, named by its operationId, (array $params, array $options = []), returning the table\'s model or a Page of it'] = static function (): void {
-    $groups = ['vaults' => Vaults::class, 'vaultAccounts' => VaultAccounts::class, 'assetsAddresses' => AssetsAddresses::class, 'transactions' => Transactions::class, 'apiKeys' => ApiKeys::class];
+    $groups = ['vaults' => Vaults::class, 'vaultAccounts' => VaultAccounts::class, 'assetsAddresses' => AssetsAddresses::class, 'transactions' => Transactions::class, 'apiKeys' => ApiKeys::class, 'webhooks' => Webhooks::class];
     $count = 0;
     foreach ($groups as $group => $class) {
         foreach ((new ReflectionClass($class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             $attributes = $method->getAttributes(OperationAttribute::class);
             if ($attributes === []) {
-                check(in_array($method->getName(), ['__construct', '__debugInfo'], true), $class . '::' . $method->getName() . ' is public without an operation');
+                // webhooks also verifies deliveries, which is no operation.
+                check(in_array($method->getName(), $class === Webhooks::class ? ['__construct', '__debugInfo', 'verify'] : ['__construct', '__debugInfo'], true), $class . '::' . $method->getName() . ' is public without an operation');
                 continue;
             }
             $count++;

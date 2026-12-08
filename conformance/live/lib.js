@@ -42,6 +42,9 @@ function settings() {
         burst: Number.parseInt(process.env.VAULTODY_CONFORMANCE_BURST || '0', 10),
         // The client's own rate limit for the cases (the SDK's default, 5 per second, when not set).
         rps: process.env.VAULTODY_CONFORMANCE_RPS ? Number(process.env.VAULTODY_CONFORMANCE_RPS) : undefined,
+        // The API key's request-signing private key, PEM (run.sh reads it from VAULTODY_CONFORMANCE_SIGNER_KEY_FILE,
+        // a file outside the repository): every client signs with it. Never written or printed.
+        signerKey: env('VAULTODY_CONFORMANCE_SIGNER_KEY', { required: false }) || null,
     };
 }
 
@@ -53,6 +56,19 @@ function wrongPassphrase(passphrase) {
 }
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * Why a case does not run, or null: a fixture value its "requires" names is missing, or one its "unless" names is set.
+ */
+function skipReason(spec, fixture) {
+    const missing = (spec.requires || []).find(name => fixture[name] === undefined || fixture[name] === null);
+    if (missing) {
+        return `no fixture.${missing}`;
+    }
+    const present = (spec.unless || []).find(name => fixture[name] !== undefined && fixture[name] !== null);
+
+    return present ? `fixture.${present} is set` : null;
+}
 
 /**
  * Resolves a case's params: "$name" from the fixture, "@caseId.field" from an earlier case's item, "{client}"
@@ -162,6 +178,7 @@ module.exports = {
     settings,
     wrongPassphrase,
     resolveParams,
+    skipReason,
     SEED,
     SEED_ORIGINS,
     seedPinFile,

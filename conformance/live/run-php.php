@@ -20,6 +20,7 @@ use Vaultody\Sdk\Http\HttpClient;
 use Vaultody\Sdk\Http\HttpRequest;
 use Vaultody\Sdk\Http\HttpResponse;
 use Vaultody\Sdk\Model\Page;
+use Vaultody\Sdk\Signer\KeyFileSigner;
 use Vaultody\Sdk\VaultKeys\FileVaultKeyStore;
 use Vaultody\Sdk\VaultKeys\MemoryVaultKeyStore;
 use Vaultody\Sdk\Vaultody;
@@ -100,6 +101,28 @@ function short(mixed $value): mixed
 function wrongPassphrase(string $passphrase): string
 {
     return substr($passphrase, 0, -1) . (substr($passphrase, -1) === 'x' ? 'y' : 'x');
+}
+
+/**
+ * lib.js skipReason: a fixture value "requires" names is missing, or one "unless" names is set; else null.
+ *
+ * @param array<string, mixed> $spec
+ * @param array<string, mixed> $fixture
+ */
+function skipReason(array $spec, array $fixture): ?string
+{
+    foreach ($spec['requires'] ?? [] as $name) {
+        if (($fixture[$name] ?? null) === null) {
+            return "no fixture.$name";
+        }
+    }
+    foreach ($spec['unless'] ?? [] as $name) {
+        if (($fixture[$name] ?? null) !== null) {
+            return "fixture.$name is set";
+        }
+    }
+
+    return null;
 }
 
 /**
@@ -267,6 +290,9 @@ if (in_array($origin, PRODUCTION_ORIGINS, true)) {
 $apiKey = env('VAULTODY_API_KEY');
 $apiSecret = env('VAULTODY_API_SECRET');
 $passphrase = env('VAULTODY_PASSPHRASE');
+// The API key's request-signing private key, PEM (run.sh reads it from a file outside the repository): every client
+// signs with it. Never written or printed.
+$signerKey = getenv('VAULTODY_CONFORMANCE_SIGNER_KEY') ?: null;
 $burst = (int) (getenv('VAULTODY_CONFORMANCE_BURST') ?: '0');
 $rps = getenv('VAULTODY_CONFORMANCE_RPS') ? (float) getenv('VAULTODY_CONFORMANCE_RPS') : null;
 $runId = getenv('VAULTODY_CONFORMANCE_RUN_ID') ?: (string) (int) (microtime(true) * 1000);
@@ -279,7 +305,7 @@ $http = new CountingHttpClient();
 $events = [];
 $logger = new CollectingLogger();
 
-$make = function (?string $pass = null, ?float $rate = null, array $extra = []) use ($apiKey, $apiSecret, $passphrase, $baseUrl, $pinFile, $http, $rps, $logger, $origin, &$events): Vaultody {
+$make = function (?string $pass = null, ?float $rate = null, array $extra = []) use ($apiKey, $apiSecret, $passphrase, $signerKey, $baseUrl, $pinFile, $http, $rps, $logger, $origin, &$events): Vaultody {
     $rate ??= $rps;
     $options = [
         'apiKey' => $apiKey,
@@ -305,6 +331,9 @@ $make = function (?string $pass = null, ?float $rate = null, array $extra = []) 
     ];
     if ($rate !== null) {
         $options['maxRequestsPerSecond'] = $rate;
+    }
+    if ($signerKey !== null) {
+        $options['signer'] = KeyFileSigner::fromPem($signerKey);
     }
     if (isset($extra['vaultKeyStore'])) {
         unset($options['vaultKeysFile']);
@@ -408,8 +437,9 @@ foreach ($cases['cases'] as $spec) {
     } else {
         $result['kind'] = $spec['kind'];
         [$params, $missing] = resolveParams($spec['params'], $fixture, $items, $runId);
-        if ($missing !== null) {
-            $result['skipped'] = "no $missing";
+        $skip = skipReason($spec, $fixture) ?? ($missing === null ? null : "no $missing");
+        if ($skip !== null) {
+            $result['skipped'] = $skip;
         } else {
             $expected = array_key_exists('equals', $spec) ? resolveParams(['v' => $spec['equals']], $fixture, $items, $runId)[0]['v'] : null;
             $before = count($log);

@@ -402,7 +402,8 @@ export function checkStable(root, { slots, rootFingerprint, report = false }) {
     const pending = path.join(root, 'contract/pending');
     const files = existsSync(pending) ? readdirSync(pending, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()) : [];
     if (files.length > 0) {
-        problems.push(`contract/pending/ still has ${files.map(entry => entry.name).join(', ')}: a stable release covers only operations published on production`);
+        // Sorted: the order a directory is read in differs between file systems.
+        problems.push(`contract/pending/ still has ${files.map(entry => entry.name).sort().join(', ')}: a stable release covers only operations published on production`);
     }
 
     return problems;

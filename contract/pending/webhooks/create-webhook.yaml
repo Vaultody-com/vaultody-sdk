@@ -1,0 +1,63 @@
+# Documented, not published in the API reference yet: it moves into contract/openapi.json once the operation is
+# live on production and the published document lists it.
+# Request: body data.item: url, events, vaultIds (required), description (optional). Success: 201.
+operation: "POST /webhooks"
+operationId: createWebhook
+group: webhooks
+slug: create-webhook
+order: 1
+title: Create Webhook
+metaDescription: "Create a webhook through the API. It waits for an account owner's approval in the mobile app, and the response holds its Signing Secret once."
+summary: "Creates a webhook for the events and Vaults you choose. It receives events once an account owner approves it in the Vaultody mobile app; the response holds its Signing Secret, shown only this once."
+description: |
+  The webhook starts as `pending_approval` and receives no events until an account owner approves it in the
+  Vaultody mobile app, which shows the URL, the Vaults and the events, and that the request came through the API
+  with this API key. Call [Get Webhook Details](/api/webhooks/get-webhook-details) until `status` is `active`. If
+  the owner rejects it, the webhook is removed and Get Webhook Details answers `404` `resource_not_found`.
+
+  Store `signingSecret` at once: it signs every delivery (`X-Signature`) and appears only in this response. A retry
+  with the same `x-api-nonce` gets this response again without it, with `signingSecretLast4` only. A lost secret
+  cannot be shown again: delete the webhook and create a new one. See [Webhook Notifications](/webhooks).
+
+  The API key needs this operation granted and a signing key: an API key without one is refused with `403`
+  `api_keypair_required`, also before 1 January 2027. Each Vault in `vaultIds` must be a DEFAULT Vault of the key's
+  type (test or main) that the API key may use: a Vault the key may not use is refused with `403`
+  `api_key_not_allowed_for_wallet`, any other with `409` `invalid_data`. At most 3 requests made through the API,
+  creations and deletions together, can wait for approval at a time (`403`
+  `webhook_pending_requests_limit_reached`), and webhooks waiting for approval count towards your plan's webhook
+  limit (`webhooks_limit_reached`).
+
+  Retry a create with the same `x-api-nonce`. Sent again with a new nonce, it is refused with `409`
+  `already_exists` when the first one went through: find that webhook with
+  [List Webhooks](/api/webhooks/list-webhooks).
+
+  `context` is an optional value of your own, sent at the top level of the request body, that Vaultody returns
+  unchanged in the response, so you can match responses to requests.
+fields:
+  "url": { description: "The URL Vaultody sends the events to: `https://`, reachable from the internet, with no user name or password, at most 2048 characters. Private and internal addresses are refused. An account has one webhook per URL.", example: "https://hooks.example.com/vaultody" }
+  "events": { description: "The events the webhook receives, at least one. [Events](/webhooks/events) lists them.", example: ["INCOMING_CONFIRMED_COIN_TX", "INCOMING_CONFIRMED_TOKEN_TX"] }
+  "vaultIds": { description: "The IDs of the Vaults whose events the webhook receives: 1 to 100 DEFAULT Vaults that the API key may use, all of the key's type, test or main.", example: ["66d866bd469e1d00079d91d5"] }
+  "description": { description: "A note of your own about the webhook, at most 250 characters.", example: "Deposits" }
+  "webhookId": { description: "The new webhook's ID. Pass it as `webhookId` to Get Webhook Details and Delete Webhook.", example: "6a29c0f1e4b0a2000731c2d4" }
+  "status": { description: "Where the webhook stands: always `pending_approval` here, until an account owner approves it in the Vaultody mobile app.", example: "pending_approval" }
+  "receivesEvents": { description: "Whether Vaultody sends the webhook events now: `false` until it is approved.", example: false }
+  "createdThrough": { description: "Where the webhook was created: `api` here, `dashboard` for a webhook created in the Dashboard.", example: "api" }
+  "createdTimestamp": { description: "When the webhook was created, as a Unix timestamp in seconds.", example: 1796200000 }
+  "signingSecret": { description: "The webhook's Signing Secret: 64 hexadecimal characters. Vaultody signs every delivery with it (`X-Signature`); use it as the text it is, without decoding the hex. Shown only in this response: a retry with the same `x-api-nonce` returns `signingSecretLast4` only.", example: "3b9f0c5e7a1d4c28b6e0f9a2d7c41e5b8a6f03d2c9e1b7a4f5d0c8e2b6a9f3a1" }
+  "signingSecretLast4": { description: "The last 4 characters of the Signing Secret, so you can check later which secret you hold.", example: "f3a1" }
+# The request example: one Vault and two events.
+examples:
+  request:
+    path: {}
+    query: {}
+    body:
+      context: order-1842
+      data:
+        item:
+          url: "https://hooks.example.com/vaultody"
+          events: ["INCOMING_CONFIRMED_COIN_TX", "INCOMING_CONFIRMED_TOKEN_TX"]
+          vaultIds: ["66d866bd469e1d00079d91d5"]
+          description: Deposits
+extraErrors: []
+events: []
+legacyUrls: []

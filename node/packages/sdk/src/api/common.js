@@ -15,7 +15,7 @@ const { operationById } = require('../operations');
 /**
  * @typedef {Object} CallOptions
  * @property {string} [context] a value of your own the API returns unchanged in `meta.context` (in the query
- *           of a GET, in the body of a POST or PUT)
+ *           of a GET or DELETE, in the body of a POST or PUT)
  * @property {AbortSignal} [signal] aborts the call
  */
 

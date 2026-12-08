@@ -94,7 +94,8 @@ final class CurlHttpClient implements HttpClient
         if ($this->caBundle !== null) {
             $options[CURLOPT_CAINFO] = $this->caBundle;
         }
-        if ($request->method !== 'GET' || $request->body !== '') {
+        // A GET or DELETE without a body sends none: with POSTFIELDS curl would add a form content type.
+        if (!in_array($request->method, ['GET', 'DELETE'], true) || $request->body !== '') {
             $options[CURLOPT_POSTFIELDS] = $request->body;
         }
         curl_setopt_array($handle, $options);

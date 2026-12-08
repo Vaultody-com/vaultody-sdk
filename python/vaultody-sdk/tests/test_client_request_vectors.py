@@ -80,6 +80,8 @@ def as_call(fields):
             pairs.append((unquote(name), unquote(value)))
         if "&".join("{}={}".format(quote(n, safe=""), quote(v, safe="")) for n, v in pairs) != fields["query"]:
             return None
+    if fields["method"] == "DELETE":
+        return delete_webhook_call(fields, pairs)
     call = {"method": fields["method"], "path": fields["path"], "query": pairs}
     if fields["body"]:
         try:
@@ -99,6 +101,18 @@ def as_call(fields):
     return call
 
 
+def delete_webhook_call(fields, pairs):
+    """A DELETE is deleteWebhook's: sent through client.webhooks.delete_webhook, with no body and the query's one
+    parameter, if any, given as the method's ``context``; None when the request is not such a call."""
+    match = re.fullmatch(r"/webhooks/([^/]+)", fields["path"])
+    if fields["body"] or match is None or [name for name, _ in pairs] not in ([], ["context"]):
+        return None
+    call = {"method": "DELETE", "path": fields["path"], "api": ("webhooks", "delete_webhook", {"webhookId": unquote(match.group(1))})}
+    if pairs:
+        call["context"] = pairs[0][1]
+    return call
+
+
 def hooks_for(fields):
     clock = FakeClock(int(fields["timestamp"]) + 0.5)
     return Hooks(clock=clock, sleep=clock.sleep, random=lambda: 0.5, nonce=lambda: fields["nonce"], timestamp=lambda: fields["timestamp"], api_version=fields["apiVersion"])
@@ -114,6 +128,10 @@ def send(kind, call, *, credentials, fields, signer=None, recorder=None, **optio
     arguments = {key: value for key, value in call.items() if key in ("query", "item", "context")}
 
     async def scenario(api):
+        if "api" in call:
+            namespace, method, params = call["api"]
+            result = getattr(getattr(api.client, namespace), method)(**arguments, **params)
+            return (await result) if api.is_async else result
         return await api.request(call["method"], path, **arguments)
 
     run(kind, client, scenario)
@@ -141,6 +159,7 @@ def test_hmac_v2_signature_on_the_wire(kind, vector):
     assert sent.headers["x-api-sign-version"] == "2"
     assert sent.url.raw_path.decode("ascii") == fields["path"] + ("?" + fields["query"] if fields["query"] else "")
     assert sent.content == fields["body"].encode("utf-8")
+    assert ("content-type" in sent.headers) == bool(fields["body"]), "a content type only with a body"
 
 
 @pytest.mark.parametrize("vector", HMAC_ERRORS, ids=ids(HMAC_ERRORS))

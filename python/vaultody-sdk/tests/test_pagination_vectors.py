@@ -6,6 +6,7 @@ import asyncio
 import pytest
 
 from vaultody_sdk import PaginationError, apaginate, paginate
+from vaultody_sdk._operations import OPERATION_BY_ID
 
 from sdk_vectors import ids, load
 
@@ -81,6 +82,13 @@ def test_async(vector):
 
     items, stop, error = asyncio.run(run())
     check(vector, items, requests, stop, error)
+
+
+@pytest.mark.parametrize("vector", VECTORS["cases"], ids=ids(VECTORS["cases"]))
+def test_the_vector_pages_as_its_operation_does(vector):
+    """Each vector names its operation: the table pages it the same way, with the same largest page."""
+    operation = OPERATION_BY_ID[vector["operationId"]]
+    assert (operation.paging, operation.cursor_field, operation.max_limit) == (vector["paging"], vector["cursorField"], vector["maxLimit"])
 
 
 def test_stop_is_none_until_exhausted():

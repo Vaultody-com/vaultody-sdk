@@ -22,6 +22,38 @@
       "note": "Moves out of pending/ when the published document lists it.",
       "removed": "the header comment about the docs build",
       "sha256": "820e058ec4ae732052cd056e93fee9718fbb752038e51d8bdb756e9adf34bae1"
+    },
+    "pending/webhooks/create-webhook.yaml": {
+      "source": "the API reference's entry for an operation documented but not live on production yet",
+      "commit": "8f002f04b0c8b957245698a9e7bc865405727e47",
+      "path": "openapi/pending/webhooks/create-webhook.yaml",
+      "note": "Moves out of pending/ when the published document lists it.",
+      "removed": "the header comment about the docs build, except the line that names the request fields",
+      "sha256": "20adcad36d427225d8634f5ca2eb2c8ecca41d14885217b8057412d00ccc8a32"
+    },
+    "pending/webhooks/delete-webhook.yaml": {
+      "source": "the API reference's entry for an operation documented but not live on production yet",
+      "commit": "8f002f04b0c8b957245698a9e7bc865405727e47",
+      "path": "openapi/pending/webhooks/delete-webhook.yaml",
+      "note": "Moves out of pending/ when the published document lists it.",
+      "removed": "the header comment about the docs build, except the line that names the request fields",
+      "sha256": "16a8bb3b6ba146ca18a66f54a8121667d8200161b815c4cb6224a1236c34f633"
+    },
+    "pending/webhooks/get-webhook-details.yaml": {
+      "source": "the API reference's entry for an operation documented but not live on production yet",
+      "commit": "8f002f04b0c8b957245698a9e7bc865405727e47",
+      "path": "openapi/pending/webhooks/get-webhook-details.yaml",
+      "note": "Moves out of pending/ when the published document lists it.",
+      "removed": "the header comment about the docs build, except the line that names the request fields",
+      "sha256": "3f73046451ce52c2c5e9b9e8317be505c77d5219179219d2958991a43920e8f4"
+    },
+    "pending/webhooks/list-webhooks.yaml": {
+      "source": "the API reference's entry for an operation documented but not live on production yet",
+      "commit": "8f002f04b0c8b957245698a9e7bc865405727e47",
+      "path": "openapi/pending/webhooks/list-webhooks.yaml",
+      "note": "Moves out of pending/ when the published document lists it.",
+      "removed": "the header comment about the docs build, except the line that names the request fields",
+      "sha256": "10ac2658c0a5db10cede347706b1a75227909b6f58fbaaa2ce487e6894b50f55"
     }
   }
 }

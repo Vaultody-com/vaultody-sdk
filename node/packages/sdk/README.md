@@ -4,7 +4,7 @@ The official Vaultody SDK for Node.js. Node.js 22+, built-in `fetch` and `node:c
 this repository.
 
 **This version has the transport and a method for every documented operation** of API version
-`2026-03-20`: 32 methods in the groups of the API reference (below). Release candidate: `npm install @vaultody-com/sdk@next`.
+`2026-03-20`: 36 methods in the groups of the API reference (below). Release candidate: `npm install @vaultody-com/sdk@next`.
 
 ```js
 const { Vaultody, fileSigner } = require('@vaultody-com/sdk');
@@ -40,10 +40,10 @@ grouped as its pages are.
 - **`params`**: one flat object with the operation's path, query and body fields together; the SDK puts each
   where it belongs. Before anything is sent, every field is checked against the API reference: required fields
   present, the documented type (amounts are strings), one of the documented values where it lists them, page
-  sizes from 1 to 50. A field the operation does not have is refused at any depth, and `null` is refused. A
+  sizes from 1 to 50 (`listWebhooks`: 100). A field the operation does not have is refused at any depth, and `null` is refused. A
   refusal is a `ParameterError` with `code` (`missing_param`, `invalid_param`, `unknown_param`) and `param`
   (such as `recipients[0].amount`). Values are never converted.
-- **`options`**: `context` (returned unchanged in `meta.context`) and `signal` (an `AbortSignal`).
+- **`options`**: `context` (returned unchanged in `meta.context`; in the query of a GET or DELETE, in the body of a POST or PUT) and `signal` (an `AbortSignal`).
 - **One item**: a promise of `{ item, meta }`. `item` is `data.item` of the answer.
 - **A list**: a promise of its first page (`items`, `hasMore`, `meta`, `nextPage()`, `autoPaging()`) that is
   also an async iterable over every item, page after page. The first page is asked for once either way.
@@ -113,6 +113,26 @@ grouped as its pages are.
 | Method | Endpoint | Example |
 |---|---|---|
 | `listApiKeySigningKeys` | `GET /api-keys/current/signing-keys` (list in one page; no params; pending in the docs) | `await vaultody.apiKeys.listApiKeySigningKeys()` |
+
+### webhooks
+
+Pending in the docs. Beside `verify` (below), which checks deliveries and calls nothing.
+
+| Method | Endpoint | Example |
+|---|---|---|
+| `createWebhook` | `POST /webhooks` | `await vaultody.webhooks.createWebhook({ url: 'https://hooks.example.com/vaultody', events: ['INCOMING_CONFIRMED_COIN_TX'], vaultIds: [vaultId] })` |
+| `listWebhooks` | `GET /webhooks` (list) | `await vaultody.webhooks.listWebhooks({ limit: 100 })` |
+| `getWebhookDetails` | `GET /webhooks/{webhookId}` | `await vaultody.webhooks.getWebhookDetails({ webhookId })` |
+| `deleteWebhook` | `DELETE /webhooks/{webhookId}` (no body) | `await vaultody.webhooks.deleteWebhook({ webhookId })` |
+
+A create and a delete wait for an account owner's approval in the Vaultody mobile app. A new webhook is
+`pending_approval` and receives nothing until it is approved: poll `getWebhookDetails` until `status` is `active`
+(404 `resource_not_found`, a `NotFoundError`, means it was rejected). `createWebhook`'s `item.signingSecret` is
+shown only in that answer: store it and pass it to `webhooks.verify`. When the SDK resends a create whose answer was
+lost (same nonce), the gateway's replayed first answer (`meta.replayed`) has `signingSecretLast4` only; a lost secret
+can't be shown again, so delete the webhook and create a new one. A deletion is `deletion_pending` and the webhook
+keeps receiving events until it is approved; a webhook still waiting for approval of its creation can't be deleted
+(`ConflictError` `webhook_not_deletable`).
 
 `getAddressBalance` is a list whose cursor field the API reference does not name, so it is not paged
 automatically: iterating it throws `PaginationError` (`cursor_unknown`); pass `startingAfter` yourself.

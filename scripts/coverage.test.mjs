@@ -37,11 +37,20 @@ const replacing = (language, overrides) => LANGUAGES.map(l => (l === language ? 
 const run = (input = {}) => checkCoverage({ contract, surfaces: surfaces(), sdkVersion: '0.1.0', ...input });
 
 describe('scripts/coverage.mjs', () => {
-    it('reads 32 operations: 31 published, listApiKeySigningKeys pending and without parameters', () => {
-        assert.equal(contract.operations.length, 32);
-        assert.deepEqual(contract.operations.filter(op => op.pending).map(op => op.operationId), ['listApiKeySigningKeys']);
+    it('reads 36 operations: 31 published, listApiKeySigningKeys and the four webhook operations pending', () => {
+        assert.equal(contract.operations.length, 36);
+        assert.deepEqual(contract.operations.filter(op => op.pending).map(op => op.operationId),
+            ['createWebhook', 'deleteWebhook', 'getWebhookDetails', 'listApiKeySigningKeys', 'listWebhooks']);
         assert.deepEqual(opOf('listApiKeySigningKeys').params, []);
-        assert.deepEqual(Object.keys(PENDING_PARAMS), ['listApiKeySigningKeys']);
+        assert.deepEqual(Object.keys(PENDING_PARAMS).sort(), ['createWebhook', 'deleteWebhook', 'getWebhookDetails', 'listApiKeySigningKeys', 'listWebhooks']);
+        assert.deepEqual(['createWebhook', 'listWebhooks', 'getWebhookDetails', 'deleteWebhook'].map(id => [opOf(id).group, opOf(id).method, opOf(id).path]), [
+            ['webhooks', 'POST', '/webhooks'],
+            ['webhooks', 'GET', '/webhooks'],
+            ['webhooks', 'GET', '/webhooks/{webhookId}'],
+            ['webhooks', 'DELETE', '/webhooks/{webhookId}'],
+        ]);
+        assert.deepEqual(opOf('createWebhook').params.filter(p => p.required).map(p => p.name), ['events', 'url', 'vaultIds']);
+        assert.deepEqual(opOf('deleteWebhook').params, [{ name: 'webhookId', in: 'path', required: true }]);
         assert.equal(contract.apiVersion, '2026-03-20');
         assert.deepEqual(contract.problems, []);
     });
@@ -56,7 +65,7 @@ describe('scripts/coverage.mjs', () => {
         const result = run();
         assert.deepEqual(result.problems, []);
         for (const { target } of TARGETS) {
-            assert.deepEqual(result.summary[target], { implemented: 32, total: 32 });
+            assert.deepEqual(result.summary[target], { implemented: 36, total: 36 });
         }
     });
 
@@ -67,7 +76,7 @@ describe('scripts/coverage.mjs', () => {
         });
         const result = run({ surfaces: LANGUAGES.map(empty) });
         assert.equal(result.ok, false);
-        assert.equal(result.problems.length, 32 * 4);
+        assert.equal(result.problems.length, 36 * 4);
 
         const node = surface('node');
         node.clients.node = node.clients.node.filter(m => m.operationId !== 'listVaults');

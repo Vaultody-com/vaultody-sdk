@@ -56,7 +56,8 @@ function judge(result, spec) {
         return { verdict: ok ? 'PASS' : 'FAIL', note: `${result.outcome === 'error' ? errorText(error) : 'no error'}, ${result.requests} sent` };
     }
     if (spec.expectError) {
-        return { verdict: result.outcome === 'error' && typed4xx(error) ? 'PASS' : 'FAIL', note: result.outcome === 'error' ? errorText(error) : 'answered 2xx' };
+        const ok = result.outcome === 'error' && typed4xx(error) && (spec.expectError.code === undefined || error.code === spec.expectError.code);
+        return { verdict: ok ? 'PASS' : 'FAIL', note: result.outcome === 'error' ? errorText(error) : 'answered 2xx' };
     }
     if (result.outcome === 'error') {
         if (spec.acceptTyped4xx && typed4xx(error)) {
@@ -130,10 +131,12 @@ function judge(result, spec) {
     if (result.field && result.field.equalsExpected === true) {
         notes.push(`${result.field.name} as expected`);
     }
-    const retried = (result.statuses || []).filter(s => s !== 200).length;
+    // A 201 (a create) is an answer like a 200, not a reason to retry.
+    const answered = s => s === 200 || s === 201;
+    const retried = (result.statuses || []).filter(s => !answered(s)).length;
     if (retried) {
         const quota = (result.limits || []).map(l => `${l.requests}/${l.seconds}s`);
-        notes.push(`retried after ${(result.statuses || []).filter(s => s !== 200).join('/')}${quota.length ? ` (quota ${[...new Set(quota)].join(', ')})` : ''}`);
+        notes.push(`retried after ${(result.statuses || []).filter(s => !answered(s)).join('/')}${quota.length ? ` (quota ${[...new Set(quota)].join(', ')})` : ''}`);
     }
 
     return problems.length ? { verdict: 'FAIL', note: problems.join('; ') } : { verdict: 'PASS', note: notes.join('; ') };

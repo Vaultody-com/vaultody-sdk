@@ -110,7 +110,9 @@ VAULT_LIST_PAGE_LIMIT = 50
 #: Looking for one vault reads at most this many pages of a vault list.
 MAX_VAULT_LIST_PAGES = 200
 
-_METHODS = ("GET", "POST", "PUT")
+_METHODS = ("GET", "POST", "PUT", "DELETE")
+# The methods that send no body: their context goes in the query.
+_NO_BODY = ("GET", "DELETE")
 _LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 _API_VERSION_SHAPE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _HEADER_TEXT = re.compile(r"[\x20-\x7e]+")
@@ -482,7 +484,7 @@ class _Signed:
 @dataclass(frozen=True)
 class Call:
     """One API call: an operation path (a template such as ``/vaults/{vaultId}/utxos``), its parameters, and
-    for POST and PUT the item sent as ``data.item``."""
+    for POST and PUT the item sent as ``data.item`` (GET and DELETE send no body)."""
 
     method: str
     path: str
@@ -624,7 +626,7 @@ class Core:
         if call.context is not None:
             if not isinstance(call.context, str):
                 raise ParameterError("invalid_context", "context must be a string")
-            if method == "GET":
+            if method in _NO_BODY:
                 query.append(("context", call.context))
         if not isinstance(call.path, str) or not call.path.startswith("/") or "?" in call.path or "#" in call.path:
             raise ParameterError("invalid_path", "path must be the operation path, such as /vaults/{vaultId}/utxos")
@@ -634,8 +636,8 @@ class Core:
     def _body(method, call):
         if not call.has_item:
             return None
-        if method == "GET":
-            raise ParameterError("invalid_body", "a GET request has no body")
+        if method in _NO_BODY:
+            raise ParameterError("invalid_body", "a {} request has no body".format(method))
         envelope = {}
         if call.context is not None:
             envelope["context"] = call.context

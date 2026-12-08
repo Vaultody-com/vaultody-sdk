@@ -29,12 +29,11 @@ from ._core import (
 )
 from ._defaults import ADDRESS_PATHS_PUBLIC
 from ._operations import OPERATION_BY_ID, check_context, check_params, operation_call, page_call, paging_options, single_item
-from ._resources import ApiKeys, AssetsAddresses, Transactions, VaultAccounts, Vaults
+from ._resources import ApiKeys, AssetsAddresses, Transactions, VaultAccounts, Vaults, Webhooks
 from .errors import ConfigurationError, ParameterError
 from .pagination import Pages
 from .signers import Signer
 from .stores import VaultKeyStore
-from .webhooks import Webhooks
 
 _NO_ITEM = object()
 
@@ -97,7 +96,7 @@ class Vaultody:
     """The Vaultody API client, synchronous. Safe to share between threads.
 
     One method per documented operation, grouped as the docs group them: ``vaults``, ``vault_accounts``,
-    ``assets_addresses``, ``transactions`` and ``api_keys`` (see _resources.py and the README), such as
+    ``assets_addresses``, ``transactions``, ``api_keys`` and ``webhooks`` (see _resources.py and the README), such as
     ``client.transactions.create_single_transfer(vaultId=..., ...)``.
 
     :param api_key, api_secret, passphrase: the API key's credentials, as the dashboard shows them. Kept in
@@ -143,6 +142,8 @@ class Vaultody:
     assets_addresses: AssetsAddresses
     transactions: Transactions
     api_keys: ApiKeys
+    # verify (webhooks.Webhooks, which this subclasses) and the webhook operations.
+    webhooks: Webhooks
 
     def __init__(
         self,
@@ -187,7 +188,7 @@ class Vaultody:
         )
         self._http = httpx.Client(**http_options(timeout, verify, proxy, transport, httpx.BaseTransport))
         self._limiter_lock = threading.Lock()
-        self.webhooks = Webhooks()
+        self.webhooks = Webhooks(self)
         self.vaults = Vaults(self)
         self.vault_accounts = VaultAccounts(self)
         self.assets_addresses = AssetsAddresses(self)
@@ -231,12 +232,12 @@ class Vaultody:
         Internal: the tests and the vector runners use it. Callers use the API methods, which check their
         arguments against the documented operation first.
 
-        :param method: ``GET``, ``POST`` or ``PUT``
+        :param method: ``GET``, ``POST``, ``PUT`` or ``DELETE``
         :param path: the operation path as documented, such as ``"/vaults/{vaultId}/utxos"``
         :param path_params: a value for each ``{name}`` in the path
         :param query: a mapping or ``(name, value)`` pairs, sent in that order; None values are left out
         :param item: for POST and PUT, sent as ``data.item``
-        :param context: your own reference, echoed back (query for GET, body for POST and PUT)
+        :param context: your own reference, echoed back (query for GET and DELETE, body for POST and PUT)
         :param retry: ``"read"`` for a POST that changes nothing (retried like a GET); writes by default
         :returns: Item or Page
         """

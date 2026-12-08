@@ -27,8 +27,14 @@
     "createVaultAccount": {
       "retry": "write"
     },
+    "createWebhook": {
+      "retry": "write"
+    },
     "decodeXrpAddress": {
       "retry": "read"
+    },
+    "deleteWebhook": {
+      "retry": "write"
     },
     "encodeXrpAddress": {
       "retry": "read"
@@ -53,6 +59,9 @@
       "retry": "read"
     },
     "getVaultAccountById": {
+      "retry": "read"
+    },
+    "getWebhookDetails": {
       "retry": "read"
     },
     "listAddressesByVaultAccountId": {
@@ -96,6 +105,10 @@
     },
     "listVaultsByAssetId": {
       "retry": "read"
+    },
+    "listWebhooks": {
+      "retry": "read",
+      "cursorField": "webhookId"
     },
     "tronResourceManagement": {
       "retry": "write"

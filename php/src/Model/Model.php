@@ -16,7 +16,8 @@ use Vaultody\Sdk\Transport\Meta;
  * Amounts stay strings. The answer was verified (signature, vault addresses) before any model is built.
  *
  * A subclass declares its fields as promoted constructor parameters, typed and nullable, followed by
- * `array $raw = [], ?Meta $meta = null`; list fields name their element class in LISTS.
+ * `array $raw = [], ?Meta $meta = null`; list fields name their element class in LISTS. A list field that names
+ * none is a list of strings (such as a webhook's events): an element that is not a string is left out.
  */
 abstract class Model implements \JsonSerializable
 {
@@ -136,8 +137,9 @@ abstract class Model implements \JsonSerializable
 
                         return $items;
                     }
-                    if (is_array($value)) {
-                        return $value;
+                    if (is_array($value) && array_is_list($value)) {
+                        // A list of strings: an element of another type has no place in it; it stays in $raw.
+                        return array_values(array_filter($value, 'is_string'));
                     }
                     break;
                 default:
