@@ -20,6 +20,9 @@ GitHub release ([docs/RELEASING.md](docs/RELEASING.md)).
 - New error codes in `contract/errors.json`, typed by their status: `webhook_pending_requests_limit_reached` (403),
   `webhook_not_deletable` (409), `webhooks_limit_reached` (403), `already_exists` (409), `invalid_use_of_http` (409).
 - The mock gateway answers the four webhook operations from its own state, and keeps no signing secret for replay.
+- The live conformance run can sign with the API key's request-signing key (`VAULTODY_CONFORMANCE_SIGNER_KEY_FILE`, a
+  file outside the repository), and with `VAULTODY_CONFORMANCE_WEBHOOKS=1` runs the webhook cases: the four operations,
+  and with the signing key a create and a deletion that wait for an owner's answer, by hand on a QA environment only.
 
 ## 0.9.0-rc.2
 

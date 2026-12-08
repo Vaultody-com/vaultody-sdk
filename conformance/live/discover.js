@@ -15,7 +15,7 @@
 const path = require('node:path');
 
 const { ROOT, settings, writeJson, short } = require('./lib');
-const { Vaultody, PermissionDeniedError } = require(path.join(ROOT, 'node', 'packages', 'sdk'));
+const { Vaultody, PermissionDeniedError, pemSigner } = require(path.join(ROOT, 'node', 'packages', 'sdk'));
 
 const RUN_LABEL = /^sdk-conformance/;
 // The answer to a vault outside the API key's vaults: that vault is skipped. Any other error ends the run.
@@ -58,6 +58,8 @@ async function main() {
         apiSecret: s.apiSecret,
         passphrase: s.passphrase,
         baseUrl: s.baseUrl,
+        // An API key with a request-signing key needs it on every request, reads included.
+        ...(s.signerKey ? { signer: pemSigner(s.signerKey) } : {}),
         vaultKeysFile: path.join(out, 'pins-discover.json'),
         logger: { warn: message => warnings.push(message) },
         // The same rate as the clients' cases (VAULTODY_CONFORMANCE_RPS), else the SDK's default.
@@ -132,8 +134,11 @@ async function main() {
     }
 
     note('transactionRequestId', process.env.VAULTODY_CONFORMANCE_TRANSACTION_REQUEST_ID);
-    // The webhook cases run only when the API key has the four webhook operations granted.
+    // The webhook cases run only when the API key has the four webhook operations granted. A webhook create or delete
+    // is carried out only with the API key's signing key, and the delete only for a webhook named here.
     note('webhooks', process.env.VAULTODY_CONFORMANCE_WEBHOOKS === '1' ? true : undefined);
+    note('signer', s.signerKey ? true : undefined);
+    note('webhookToDelete', process.env.VAULTODY_CONFORMANCE_WEBHOOK_ID);
 
     writeJson(path.join(out, 'fixture.json'), fixture);
     const shown = Object.fromEntries(Object.entries(fixture).map(([k, v]) => [k, short(v)]));

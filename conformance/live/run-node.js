@@ -9,7 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { ROOT, CASES, settings, wrongPassphrase, testRootPem, resolveParams, SEED_ORIGINS, seedPinFile, pinFileFacts, summarizeRead, short, isObject, writeJson } = require('./lib');
+const { ROOT, CASES, settings, wrongPassphrase, testRootPem, resolveParams, skipReason, SEED_ORIGINS, seedPinFile, pinFileFacts, summarizeRead, short, isObject, writeJson } = require('./lib');
 const sdk = require(path.join(ROOT, 'node', 'packages', 'sdk'));
 
 const { Vaultody, ApiError, FileVaultKeyStore, MemoryVaultKeyStore, VaultKeyStoreError } = sdk;
@@ -102,6 +102,7 @@ async function main() {
         apiSecret: s.apiSecret,
         passphrase: overrides.passphrase || s.passphrase,
         baseUrl: s.baseUrl,
+        ...(s.signerKey ? { signer: sdk.pemSigner(s.signerKey) } : {}),
         // A client given response-signing roots gets its own in-memory store: the run's pin file is never touched by it.
         ...(overrides.roots ? { roots: overrides.roots, vaultKeyStore: new MemoryVaultKeyStore() } : { vaultKeysFile: pinFile }),
         maxRequestsPerSecond: overrides.maxRequestsPerSecond === undefined ? s.rps : overrides.maxRequestsPerSecond,
@@ -121,9 +122,9 @@ async function main() {
 
     async function runCase(spec) {
         const result = { id: spec.id, group: spec.group, op: spec.op, class: spec.class, kind: spec.kind };
-        const required = (spec.requires || []).find(name => fixture[name] === undefined || fixture[name] === null);
-        if (required) {
-            return { ...result, skipped: `no fixture.${required}` };
+        const skip = skipReason(spec, fixture);
+        if (skip) {
+            return { ...result, skipped: skip };
         }
         const resolved = resolve(spec.params);
         if (resolved.missing) {

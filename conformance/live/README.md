@@ -19,8 +19,9 @@ VAULTODY_BASE_URL=https://<the environment's API host> \
 - **Credentials:** `VAULTODY_API_KEY`, `VAULTODY_API_SECRET`, `VAULTODY_PASSPHRASE`, from the environment or
   from `--env-file` (`NAME=value` lines, refused unless the file is mode 0600). They are passed to each runner by
   name, never on a command line, and never written or printed.
-- **The API key:** a key of a test client in that environment, with no IP whitelist (or one that admits the runner) and no
-  request-signing key pair. A test vault with addresses on a few chains gives the most coverage.
+- **The API key:** a key of a test client in that environment, with no IP whitelist (or one that admits the runner). A
+  test vault with addresses on a few chains gives the most coverage. An API key with a request-signing key needs it
+  on every request: give it with `VAULTODY_CONFORMANCE_SIGNER_KEY_FILE` ([Webhooks](#webhooks)).
 - **Refused:** the production API (`https://rest.vaultody.com`).
 - **Output** (`--out`, default a new private temporary directory, mode 0700): `fixture.json`, one
   `results-<client>.json` per client, `summary.json`, and `report.md`, the table of every case and client.
@@ -33,7 +34,9 @@ VAULTODY_BASE_URL=https://<the environment's API host> \
 | `VAULTODY_CONFORMANCE_PHP` | `php` | PHP 8.2+, or `docker:<image>` (such as `docker:php:8.4-cli`): only the repository is mounted, read only; the fixture goes in on stdin and the results come back on stdout |
 | `VAULTODY_CONFORMANCE_FIXTURE` | discovered | a fixture file to use instead of `discover.js` |
 | `VAULTODY_CONFORMANCE_TRANSACTION_REQUEST_ID` | none | a transaction request of the API key's client, for `getTransactionRequestDetails` (no list operation returns one) |
-| `VAULTODY_CONFORMANCE_WEBHOOKS` | off | `1`: run the webhook cases; the API key must have the four webhook operations granted |
+| `VAULTODY_CONFORMANCE_WEBHOOKS` | off | `1`: run the webhook cases; the API key must have the four webhook operations granted ([Webhooks](#webhooks)) |
+| `VAULTODY_CONFORMANCE_SIGNER_KEY_FILE` | none | the API key's request-signing private key (PEM, Ed25519 or P-256): a file outside the repository, mode 0600. Every client signs with it; `run.sh` refuses a file in the repository or readable by others |
+| `VAULTODY_CONFORMANCE_WEBHOOK_ID` | none | an active webhook of the API key's vaults whose deletion the run asks for (`deleteWebhook`) |
 | `VAULTODY_CONFORMANCE_CASES` | all | only these case ids, comma-separated (to repeat a few) |
 | `VAULTODY_CONFORMANCE_RPS` | SDK default (5) | the clients' own request rate (discovery included) |
 | `VAULTODY_CONFORMANCE_BURST` | 0 (off) | the 429 check: that many reads at once, then one write (below) |
@@ -69,18 +72,42 @@ VAULTODY_BASE_URL=https://<the environment's API host> \
 | read (GET) | every GET: `listVaults` (main and test), `listVaultsByAssetId`, `listAssetsByVault`, `listTransactionsByVault`, `listVaultAccounts`, `getVaultAccountById`, `listAssetsByVaultAccountId`, `listTransactionsByVaultAccount`, `getAddressBalance`, `listAddressesByVaultAccountId`, `listSupportedAssets`, `encodeXrpAddress`, `decodeXrpAddress`, `tronResourceOverview`, `getTransactionDetails`, `getTransactionRequestDetails` (and an unknown id: a typed 404), `listUtxos`, `listApiKeySigningKeys` |
 | read-post | `validateAddress`, `estimateTransactionFeeByAssetId`, `validateUtxoTransfer` (a dry run: nothing created, no UTXO reserved) |
 | safe-write | `generateDepositAddress` (a test-network address labelled `sdk-conformance-<client>-<run>`), `addAssetToVaultAccount` (the asset an address already holds, on that address: the API's "already added" answer, which writes nothing) |
-| webhooks (only with `VAULTODY_CONFORMANCE_WEBHOOKS=1`) | `listWebhooks`, `getWebhookDetails` of its first webhook and of an unknown id (a typed 404 `resource_not_found`); `createWebhook` and `deleteWebhook` (an unknown id) refused 403 `api_keypair_required`, because the run's API key has no request-signing key, so nothing is created or deleted and nothing waits for an approval |
+| webhooks (only with `VAULTODY_CONFORMANCE_WEBHOOKS=1`) | `listWebhooks`, `getWebhookDetails` of its first webhook and of an unknown id (a typed 404 `resource_not_found`). Without a signing key: `createWebhook` and `deleteWebhook` (an unknown id) refused 403 `api_keypair_required`, so nothing is created or deleted. With one (approval-write, below): `createWebhook`, its details (`pending_approval`), its deletion refused (409 `webhook_not_deletable`), and `deleteWebhook` of `VAULTODY_CONFORMANCE_WEBHOOK_ID` (`deletion_pending`) |
 | negative | a wrong passphrase (a typed `AuthenticationError`, sent once); an invalid enum and an unknown param (`ParameterError`, nothing sent); response-signing roots against an environment that does not sign (`rootsOnUnsignedOrigin`: a client given the vectors' TEST-ONLY root refuses the unsigned answer as `ResponseVerificationError` `missing`, sent once, with its own in-memory pin store); the 429 burst (off by default) |
 
 **Not run live**, because funds move or a phone approval is needed, or a real account would change:
-`createVaultAccount`, `updateVaultAccount`, `tronResourceManagement`, a `createWebhook` or `deleteWebhook` that is carried out (it needs
-an API key with a request-signing key, and waits for an owner's approval; at most 3 such requests may wait per account), and the six transfer operations
+`createVaultAccount`, `updateVaultAccount`, `tronResourceManagement`, and the six transfer operations
 (`createSingleTransfer`, `createMultipleTransfer`, `createUtxoTransfer`, `createBatchTransactionRequest`,
 `gasSponsorshipTransfer`, `createTronContractInteractionRequest`). Each language runs every one of them against
 the mock gateway with the API reference's examples (`node/packages/sdk/test/methods.test.js`,
 `python/vaultody-sdk/tests/test_methods.py`, `php/tests/ApiMethodsTest.php`), and the write retries and
 "outcome unknown" against its replay rules (`pipeline-retry.test.js`, `test_client_retries.py`,
 `TransportTest.php`, `test-vectors/retry-v1.json`).
+
+## Webhooks
+
+The webhook cases run only with `VAULTODY_CONFORMANCE_WEBHOOKS=1`, and the API key must have the four webhook
+operations granted. A webhook create or delete through the API needs the key-pair signature, so the cases that
+carry one out (class `approval-write`) also need the API key's request-signing key, and each waits for an account
+owner's answer on the phone. **Run them once, by hand, while testing on a QA environment (qa-05); never in CI**:
+
+1. Register a request-signing key on the API key (an owner approves it on the phone), and keep its private key in a
+   mode 0600 file outside the repository: `VAULTODY_CONFORMANCE_SIGNER_KEY_FILE=/path/outside/the/repo/key.pem`.
+   `run.sh` refuses a file in the repository, or one others can read; it passes the key to each runner by name
+   (`VAULTODY_CONFORMANCE_SIGNER_KEY`, also into the PHP container), never on a command line, and the runs never
+   write or print it. Every request of the run, reads included, is then signed with it.
+2. For the deletion, name an active webhook of the key's vaults: `VAULTODY_CONFORMANCE_WEBHOOK_ID` (for example one
+   an earlier run created and an owner approved). Without it, `deleteWebhook` is skipped.
+3. At most 3 webhook requests made through the API may wait for approval per account, creations and deletions
+   together: each client creates one webhook (`https://hooks.example.com/sdk-conformance-<client>-<run>`) and the
+   first client asks the one deletion. Run at most two clients at a time with the deletion (`run.sh ... node
+   python-sync`), three without, and answer on the phone before the next run: reject each new webhook, and reject the
+   deletion to keep the webhook for the next run. A fourth request gets 403 `webhook_pending_requests_limit_reached`.
+
+What the run checks: the create's answer holds `signingSecret` (only whether it is there is recorded, never the
+value), Get Webhook Details shows the new webhook `pending_approval`, deleting it is refused 409
+`webhook_not_deletable`, and the deletion of the named webhook is `deletion_pending` (the next clients get it as it
+is). Without a signing key, the run checks the refusals instead (`api_keypair_required`); with one, those are skipped.
 
 ## The 429 check
 
